@@ -5,6 +5,7 @@ dist/
 ocr-test*.png
 ocr-test*.json
 ocr-test-result.txt
+paste-test-result.txt
 electron-out.log
 electron-err.log
 pkg-out.log

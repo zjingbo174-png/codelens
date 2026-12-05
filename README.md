@@ -15,6 +15,7 @@ AI 写代码越来越快，但「把代码讲明白」仍然很难：函数套�
 ### 1. 源码导入与语言识别
 
 - 直接粘贴代码，或拖入 / 选择 **代码截图**。
+- 光标在源码输入框里时也可以直接 `Ctrl+V` 粘贴截图；从截图工具、浏览器、微信 / QQ、文件管理器复制的图片都可以。
 - 自动识别 20+ 种语言：Python、JavaScript、TypeScript、Java、C、C++、C#、Go、Rust、PHP、Ruby、Swift、Kotlin、SQL、HTML、CSS、Shell、JSON、YAML、Lua、Dart、R、Scala、MATLAB、PowerShell。
 - 识别不准时可以在顶部语言胶囊里手动指定。
 - 截图识别完全在本机完成：内置 Tesseract OCR（英文 + 简体中文语言包），Windows OCR 作为兜底，图片不会上传到任何服务器。

@@ -547,13 +547,140 @@ ipcMain.handle('ocr:recognize', async (_evt, dataUrl) => {  if (!dataUrl || type
   }
 });
 
-ipcMain.handle('clipboard:read-image', () => {
+// ---------------------------------------------------------------------------
+// Clipboard image (Electron first, Windows Forms fallback for formats
+// Chromium does not expose, e.g. images copied by some chat apps / Explorer)
+// ---------------------------------------------------------------------------
+function clipboardScriptPath() {
+  if (app.isPackaged) {
+    const unpacked = path.join(process.resourcesPath, 'app.asar.unpacked', 'scripts', 'clipboard-image.ps1');
+    if (fs.existsSync(unpacked)) return unpacked;
+  }
+  return path.join(__dirname, 'scripts', 'clipboard-image.ps1');
+}
+
+function imageBufferToDataUrl(buffer) {
+  if (!buffer || !buffer.length) return '';
+  return 'data:image/png;base64,' + buffer.toString('base64');
+}
+
+function fileToDataUrl(file) {
   try {
-    const image = clipboard.readImage();
-    if (!image || image.isEmpty()) return '';
-    return 'data:image/png;base64,' + image.toPNG().toString('base64');
+    const ext = path.extname(file).toLowerCase();
+    const mime = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.bmp': 'image/bmp', '.gif': 'image/gif' }[ext];
+    if (!mime) return '';
+    const buf = fs.readFileSync(file);
+    return `data:${mime};base64,` + buf.toString('base64');
   } catch {
     return '';
+  }
+}
+
+function decodeClipboardFiles(buffer, wide) {
+  try {
+    if (!buffer || !buffer.length) return [];
+    const text = wide ? buffer.toString('utf16le') : buffer.toString('latin1');
+    return text.split(/\0+/).map((s) => s.trim()).filter((s) => /\.(png|jpe?g|bmp|webp|gif)$/i.test(s));
+  } catch {
+    return [];
+  }
+}
+
+function clipboardViaElectron() {
+  try {
+    const image = clipboard.readImage();
+    if (image && !image.isEmpty()) {
+      return { dataUrl: imageBufferToDataUrl(image.toPNG()), source: 'electron-bitmap' };
+    }
+  } catch { /* ignore */ }
+
+  for (const format of ['PNG', 'image/png']) {
+    try {
+      const buf = clipboard.readBuffer(format);
+      if (buf && buf.length > 16) return { dataUrl: imageBufferToDataUrl(buf), source: 'electron-buffer' };
+    } catch { /* ignore */ }
+  }
+
+  for (const [format, wide] of [['FileNameW', true], ['FileName', false]]) {
+    try {
+      const files = decodeClipboardFiles(clipboard.readBuffer(format), wide);
+      for (const file of files) {
+        const url = fileToDataUrl(file);
+        if (url) return { dataUrl: url, source: 'electron-file' };
+      }
+    } catch { /* ignore */ }
+  }
+
+  try {
+    const html = clipboard.readHTML();
+    const match = html && html.match(/<img[^>]+src=["']([^"']+)["']/i);
+    if (match) {
+      const src = match[1].replace(/&amp;/g, '&');
+      if (/^data:image\//i.test(src)) return { dataUrl: src, source: 'html-data' };
+      if (/^file:\/\//i.test(src)) {
+        let file = decodeURIComponent(src.replace(/^file:\/\/\/?/i, ''));
+        if (/^\/[A-Za-z]:/.test(file)) file = file.slice(1);
+        const url = fileToDataUrl(file);
+        if (url) return { dataUrl: url, source: 'html-file' };
+      }
+    }
+  } catch { /* ignore */ }
+
+  try {
+    const text = String(clipboard.readText() || '').trim();
+    if (/^data:image\//i.test(text)) return { dataUrl: text, source: 'text-data' };
+    if (/\.(png|jpe?g|bmp|webp|gif)$/i.test(text) && fs.existsSync(text)) {
+      const url = fileToDataUrl(text);
+      if (url) return { dataUrl: url, source: 'text-file' };
+    }
+  } catch { /* ignore */ }
+
+  return null;
+}
+
+function clipboardViaPowerShell() {
+  return new Promise((resolve) => {
+    const outFile = path.join(os.tmpdir(), `codelens-clip-${Date.now()}.png`);
+    const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    execFile(
+      ps,
+      ['-STA', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', clipboardScriptPath(), '-OutFile', outFile],
+      { timeout: 20000, windowsHide: true },
+      (err, stdout) => {
+        try {
+          const status = String(stdout || '').trim();
+          if (!err && (status === 'image' || status === 'file') && fs.existsSync(outFile)) {
+            const stat = fs.statSync(outFile);
+            if (stat.size > 0) {
+              const url = imageBufferToDataUrl(fs.readFileSync(outFile));
+              fs.unlink(outFile, () => {});
+              resolve({ dataUrl: url, source: 'windows-forms' });
+              return;
+            }
+          }
+        } catch { /* ignore */ }
+        fs.unlink(outFile, () => {});
+        resolve(null);
+      }
+    );
+  });
+}
+
+async function readClipboardImage() {
+  const direct = clipboardViaElectron();
+  if (direct && direct.dataUrl) return direct;
+  const fallback = await clipboardViaPowerShell();
+  if (fallback && fallback.dataUrl) return fallback;
+  return { dataUrl: '', source: 'none' };
+}
+
+ipcMain.handle('clipboard:read-image', async () => readClipboardImage());
+
+ipcMain.handle('clipboard:formats', () => {
+  try {
+    return clipboard.availableFormats();
+  } catch {
+    return [];
   }
 });
 
@@ -702,6 +829,29 @@ function createWindow() {
         console.log('EVAL RESULT:', result);
       } catch (err) {
         console.error('EVAL FAILED', err);
+      } finally {
+        setTimeout(() => app.quit(), 500);
+      }
+    });
+  }
+
+  if (process.env.CODELENS_TEST_PASTE) {
+    mainWindow.webContents.once('did-finish-load', async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      try {
+        await sleep(1500);
+        await mainWindow.webContents.executeJavaScript("document.getElementById('codeInput').focus()", true);
+        await sleep(300);
+        mainWindow.webContents.paste();
+        await sleep(15000);
+        const result = await mainWindow.webContents.executeJavaScript(
+          "JSON.stringify({ocr: document.getElementById('ocrText').value, visible: !document.getElementById('ocrResult').hidden, active: document.activeElement && document.activeElement.id})",
+          true
+        );
+        console.log('PASTE TEST RESULT:', result);
+        fs.writeFileSync(path.join(process.cwd(), 'paste-test-result.txt'), result, 'utf8');
+      } catch (err) {
+        console.error('PASTE TEST FAILED', err);
       } finally {
         setTimeout(() => app.quit(), 500);
       }

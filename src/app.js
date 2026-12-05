@@ -1215,17 +1215,27 @@ public class BinarySearch {
     return String(text || '').split('\n').filter((l) => l.trim()).length;
   }
 
+  function dataUrlToFile(dataUrl, name) {
+    const match = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(String(dataUrl || ''));
+    if (!match) throw new Error('图片数据格式不正确');
+    const mime = match[1] || 'image/png';
+    if (!match[2]) throw new Error('暂不支持非 base64 的图片数据');
+    const binary = atob(match[3]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const ext = (mime.split('/')[1] || 'png').replace('jpeg', 'jpg');
+    return new File([bytes], name || `clipboard.${ext}`, { type: mime });
+  }
+
   async function pasteImageFromClipboard() {
     try {
-      const dataUrl = await window.api.readClipboardImage();
-      if (!dataUrl) {
-        toast('剪贴板里没有图片，请先截图（Win+Shift+S）再试', 'warn');
+      const res = await window.api.readClipboardImage();
+      if (!res || !res.dataUrl) {
+        toast('剪贴板里没有图片。请先截图（Win+Shift+S）或复制一张图片，再按 Ctrl+V', 'warn', 4500);
         return;
       }
-      const res = await fetch(dataUrl);
-      const blob = await res.blob();
-      const file = new File([blob], 'clipboard.png', { type: blob.type || 'image/png' });
-      await handleImageFile(file);
+      switchSourceTab('image');
+      await handleImageFile(dataUrlToFile(res.dataUrl));
     } catch (err) {
       toast('读取剪贴板图片失败：' + cleanErr(err), 'err');
     }
@@ -1537,20 +1547,41 @@ public class BinarySearch {
     });
     dom.btnPasteImage.addEventListener('click', pasteImageFromClipboard);
     document.addEventListener('paste', (e) => {
-      if (e.target === dom.codeInput || e.target === dom.ocrText) return;
-      const items = e.clipboardData && e.clipboardData.items;
-      if (!items) return;
-      for (const item of items) {
+      const dt = e.clipboardData;
+      if (!dt) return;
+      let imageFile = null;
+      for (const item of dt.items || []) {
         if (item.type && item.type.startsWith('image/')) {
-          const f = item.getAsFile();
-          if (f) {
-            e.preventDefault();
-            switchSourceTab('image');
-            handleImageFile(f);
-          }
-          break;
+          imageFile = item.getAsFile();
+          if (imageFile) break;
         }
       }
+      if (!imageFile) {
+        for (const f of dt.files || []) {
+          if (f.type && f.type.startsWith('image/')) { imageFile = f; break; }
+        }
+      }
+      if (imageFile) {
+        e.preventDefault();
+        switchSourceTab('image');
+        handleImageFile(imageFile);
+        return;
+      }
+
+      const isTextField = e.target === dom.codeInput || e.target === dom.ocrText;
+      const types = Array.from((dt && dt.types) || []);
+      const hasText = types.some((t) => t === 'text/plain' || t === 'text/html' || t === 'text/rtf');
+      const hasFiles = types.includes('Files');
+      if (isTextField && hasText && !hasFiles) return;
+      e.preventDefault();
+
+      // 某些应用（QQ/微信/文件管理器）只提供文件路径或 HTML，用系统剪贴板兜底
+      window.api.readClipboardImage().then((res) => {
+        if (res && res.dataUrl) {
+          switchSourceTab('image');
+          handleImageFile(dataUrlToFile(res.dataUrl));
+        }
+      }).catch(() => {});
     });
     dom.btnOcrCancel.addEventListener('click', () => {
       dom.ocrResult.hidden = true;
