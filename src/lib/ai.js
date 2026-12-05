@@ -171,16 +171,19 @@
   function explainPrompt(analysis, target, levelId, code) {
     const level = LEVELS[levelId] || LEVELS.reader;
     const mod = targetModule(analysis, target);
-    const facts = mod ? moduleDetailFacts(analysis, mod) : `整体结构：\n${moduleFacts(analysis).map((m) => `- ${m.kind} ${m.name}（第 ${m.lines} 行），参数：${m.params.join(', ') || '无'}，变量：${m.variables.join(', ') || '无'}，调用：${m.calls.join(', ') || '无'}`).join('\n')}`;
+    const heading = mod ? (mod.kind === 'class' ? '类整体功能' : '函数整体功能') : '代码整体功能';
+    const facts = mod
+      ? moduleDetailFacts(analysis, mod)
+      : `整体结构：\n${moduleFacts(analysis).map((m) => `- ${m.kind} ${m.name}（第 ${m.lines} 行），参数：${m.params.join(', ') || '无'}，变量：${m.variables.join(', ') || '无'}，调用：${m.calls.join(', ') || '无'}`).join('\n')}`;
 
     return [
       {
         role: 'system',
-        content: `你是「码镜 CodeLens」的代码讲师。读者等级：${level.name}（${level.desc}）。\n讲解风格：${level.guide}\n请用简体中文输出 Markdown，不要使用一级标题（#），从二级标题（##）开始。不要编造代码中不存在的行号或函数。`,
+        content: `你是「码镜 CodeLens」的代码讲师。读者等级：${level.name}（${level.desc}）。\n讲解风格：${level.guide}\n请用简体中文输出 Markdown。只允许两个二级标题小节，不要输出一级标题，也不要输出任何额外小节。不要编造代码中不存在的行号或函数。`,
       },
       {
         role: 'user',
-        content: `请讲解下面这段 ${analysis.languageName} 代码${mod ? `中的「${mod.name}」` : '整体'}。\n\n硬性要求（必须逐项覆盖）：\n1. 先用一两句话说清它解决的问题 / 主要功能；\n2. 讲清执行流程，引用真实行号（例如「第 6 行」）；\n3. 逐个说明函数参数：它接收什么、在函数里被用来干什么；\n4. 逐个说明函数内部变量：它保存什么值、为什么需要它；\n5. 逐个说明调用到的底层函数 / 库函数：功能、参数、返回值；\n6. 面向「${level.name}」调整深度与用词；\n7. 最后给一个 ${level.id === 'expert' ? '复杂度与设计取舍' : '一句话总结或小练习'}。\n\n${mod ? '' : ''}静态分析给出的结构线索：\n${facts}\n\n${mod ? '相关代码（带行号）：\n' + numberedFrom(analysis.lines.slice(mod.startLine - 1, mod.endLine).join('\n'), mod.startLine) + `\n\n完整代码（带行号，供理解上下文）：\n` + numbered(code, 500) : '完整代码（带行号）：\n' + numbered(code, 500)}`,
+        content: `请讲解下面这段 ${analysis.languageName} 代码${mod ? `中的「${mod.name}」` : '整体'}。\n\n输出必须严格只有以下两个二级标题小节，顺序固定，标题文字必须完全一致：\n\n## ${heading}\n用 3-5 句话说清这个${mod ? (mod.kind === 'class' ? '类' : '函数') : '段代码'}整体在解决什么问题、输入和产出是什么。这一段只讲整体功能，不要把参数、变量或库函数逐项罗列。\n\n## 执行流程\n按代码真实执行顺序，从入口开始，用**有序列表**（1. 2. 3. …）逐步讲解，每一项都以「第 N 行：」开头；在该步骤中说明这一行在做什么，并自然解释这一步涉及到的参数、变量、库函数。\n\n硬性要求：\n1. 只允许上面两个二级标题，禁止输出第三个二级标题，禁止出现「参数说明」「变量说明」「底层函数」「库函数说明」「复杂度」「总结」「一句话功能」「阅读顺序」等单独小节；\n2. 参数、变量、库函数必须嵌在执行流程的具体步骤里讲，不能在开头或结尾集中罗列；\n3. 必须覆盖每个参数、每个变量、每个被调用到的库/内置函数，说明它们在这一步的作用；库函数还要说明它的参数和返回值；\n4. 引用真实行号（例如「第 6 行」）；\n5. 面向「${level.name}」调整用词与深度；\n6. 不要输出复杂度分析、一句话总结、练习、建议或任何与执行流程无关的收尾内容。\n\n静态分析线索（仅用于保证覆盖，不要把下面这些字段直接抄成小节）：\n${facts}\n\n${mod ? '相关代码（带行号）：\n' + numberedFrom(analysis.lines.slice(mod.startLine - 1, mod.endLine).join('\n'), mod.startLine) + `\n\n完整代码（带行号，供理解上下文）：\n` + numbered(code, 500) : '完整代码（带行号）：\n' + numbered(code, 500)}`,
       },
     ];
   }
@@ -321,7 +324,6 @@
   // 离线降级
   // -------------------------------------------------------------------------
   function buildLocalExplain(analysis, target, levelId) {
-    const level = LEVELS[levelId] || LEVELS.reader;
     const mod = targetModule(analysis, target);
     const out = [];
     const varText = (v) => {
@@ -330,75 +332,78 @@
       if (v.expr.startsWith('循环变量：')) return '循环变量，遍历 ' + v.expr.slice(5);
       return '保存 ' + v.expr + ' 的结果';
     };
-    out.push(`## ${mod ? (mod.owner ? mod.owner + ' · ' : '') + mod.name : analysis.languageName + ' 代码'} 结构讲解`);
-    out.push(`> 当前未配置 AI 密钥，下面是**本地静态分析**给出的结构讲解。配置密钥后可获得更完整的逐步讲解与调试演示。`);
-    out.push('');
+    const callText = (c) => {
+      const kind = c.kind === 'builtin' ? '语言内置' : c.kind === 'library' ? '库函数' : c.kind === 'user' ? '项目内函数' : '底层函数';
+      const desc = c.desc ? String(c.desc).replace(/[。；，\s]+$/, '') : '';
+      const params = c.params && c.params.length
+        ? `，参数：${c.params.map((p) => `\`${p.name}\`${p.desc ? '（' + p.desc + '）' : ''}`).join('、')}`
+        : '';
+      const returns = c.returns ? `，返回 ${c.returns}` : '';
+      return `调用 \`${c.raw || c.name}\`（${kind}）${desc ? '：' + desc : ''}${params}${returns}`;
+    };
+    const lineSentences = (m) => {
+      const steps = [];
+      for (let ln = m.startLine; ln <= m.endLine && steps.length < 60; ln++) {
+        const text = String(analysis.lines[ln - 1] || '').trim();
+        if (!text) continue;
+        if (/^(?:\/\/|#|\/\*|\*|<!--)/.test(text)) continue;
+        if (/^[}\]){]+[;,]?$/.test(text)) continue;
+        if (ln === m.startLine) {
+          const params = m.params.length
+            ? m.params.map((p) => `\`${p.name}\`${p.type ? `（${p.type}）` : ''}：${p.desc || '由调用方传入'}`).join('；')
+            : '没有参数';
+          steps.push(`第 ${ln} 行：定义${m.kind === 'method' ? '方法' : m.kind === 'class' ? '类' : '函数'} \`${m.name}\`，参数：${params}。`);
+          continue;
+        }
+        const vars = m.variables.filter((v) => v.line === ln);
+        const calls = m.calls.filter((c) => c.line === ln);
+        const bits = [];
+        if (vars.length) bits.push(vars.map((v) => `变量 \`${v.name}\` ${varText(v)}`).join('；'));
+        if (calls.length) bits.push(calls.map(callText).join('；'));
+        if (!bits.length) {
+          const reassign = text.match(/^(?:const |let |var |final |int |long |float |double |boolean |String |let mut |\$)?([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=(?!=)\s*(.+?);?$/);
+          if (reassign && !/^(if|for|while)\b/.test(text)) bits.push(`更新变量 \`${reassign[1]}\` 为 \`${reassign[2]}\``);
+          else if (/^(if|elif|else|while|for|switch|case|when|match)\b/.test(text)) bits.push(`判断或循环 \`${text}\``);
+          else if (/^(return|yield)\b/.test(text)) bits.push(`返回 \`${text}\``);
+          else if (/^(break|continue)\b/.test(text)) bits.push(`流程控制 \`${text}\``);
+          else bits.push(`执行 \`${text}\``);
+        } else {
+          bits.push(`对应代码 \`${text}\``);
+        }
+        steps.push(`第 ${ln} 行：${bits.join('；')}。`);
+      }
+      return steps;
+    };
+
     if (!mod) {
-      out.push('### 这段代码在做什么');
+      out.push('## 代码整体功能');
       out.push(analysis.summary);
       out.push('');
-      out.push(`### 代码结构（共 ${analysis.modules.length} 个可识别单元）`);
+      out.push('## 执行流程');
+      const steps = [];
       for (const m of analysis.modules) {
-        out.push(`- **${m.kind === 'class' ? '类' : m.kind === 'method' ? '方法' : '函数'} \`${m.name}\`**（第 ${m.startLine}-${m.endLine} 行）：${m.purpose}`);
+        if (m.kind === 'class') {
+          steps.push(`定义类 \`${m.name}\`（第 ${m.startLine}-${m.endLine} 行）：${m.purpose}`);
+        }
       }
-      if (!analysis.modules.length) out.push('- 没有识别到函数或类，代码按顶层语句顺序执行。');
-      out.push('');
-      out.push('### 逐个函数看');
       for (const m of analysis.modules) {
         if (m.kind === 'class') continue;
-        out.push(`#### ${m.name} · 第 ${m.startLine}-${m.endLine} 行`);
-        out.push(`- **功能**：${m.purpose}`);
-        if (m.params.length) out.push(`- **参数**：${m.params.map((p) => `\`${p.name}\` ${p.desc || '（本地分析未推断出用途）'}`).join('；')}`);
-        else out.push('- **参数**：无');
-        if (m.variables.length) out.push(`- **变量**：${m.variables.slice(0, 10).map((v) => `\`${v.name}\` ${varText(v)}`).join('；')}`);
-        if (m.calls.length) out.push(`- **调用的底层函数**：${m.calls.map((c) => `\`${c.raw || c.name}\`${c.desc ? '（' + c.desc + '）' : '（本地词典暂未收录）'}`).join('；')}`);
-        out.push('');
+        const flow = lineSentences(m);
+        const bodyFlow = flow.length > 1 ? flow.slice(1) : flow;
+        steps.push(`进入${m.kind === 'method' ? '方法' : '函数'} \`${m.name}\`（第 ${m.startLine}-${m.endLine} 行）：${m.purpose} ${bodyFlow.join(' ')}`);
       }
-      out.push('### 建议的阅读顺序');
-      out.push('1. 先看每个函数的签名和返回值，建立整体印象；');
-      out.push('2. 再逐个进入函数，按「参数 → 局部变量 → 调用的库函数」理解；');
-      out.push('3. 最后点开右侧「调试」，用一个具体例子走一遍。');
+      if (!steps.length) steps.push('按从上到下的顺序执行顶层代码。');
+      out.push(steps.map((s, i) => `${i + 1}. ${s}`).join('\n'));
       return out.join('\n');
     }
 
-    out.push('### 主要功能');
-    out.push(mod.purpose);
+    out.push(`## ${mod.kind === 'class' ? '类整体功能' : '函数整体功能'}`);
+    out.push(mod.purpose + (mod.returns ? ` 返回值：${mod.returns}` : ''));
     out.push('');
-    out.push('### 参数');
-    if (!mod.params.length) out.push('- 这个函数没有参数。');
-    else {
-      for (const p of mod.params) {
-        out.push(`- \`${p.name}\`${p.type ? `（${p.type}）` : ''}：${p.desc || '（本地分析未能推断出具体用途，可配置 AI 获取详细解释）'}`);
-      }
-    }
-    out.push('');
-    out.push('### 变量');
-    if (!mod.variables.length) out.push('- 函数内部没有识别到局部变量。');
-    else {
-      for (const v of mod.variables) {
-        out.push(`- \`${v.name}\`（第 ${v.line} 行）：${varText(v)}`);
-      }
-    }
-    out.push('');
-    out.push('### 调用的底层函数');
-    if (!mod.calls.length) out.push('- 没有识别到函数调用。');
-    else {
-      for (const c of mod.calls) {
-        const kind = c.kind === 'builtin' ? '语言内置' : c.kind === 'library' ? '库函数' : c.kind === 'user' ? '项目内' : '未知来源';
-        out.push(`- **\`${c.raw || c.name}\`**（${kind}${c.line ? '，第 ' + c.line + ' 行' : ''}）：${c.desc || '本地词典暂未收录，配置 AI 后可补充说明。'}`);
-        if (c.params && c.params.length) out.push(`  - 参数：${c.params.map((p) => `\`${p.name}\` ${p.desc}`).join('；')}`);
-        if (c.returns) out.push(`  - 返回：${c.returns}`);
-      }
-    }
-    out.push('');
-    if (levelId === 'newbie') {
-      out.push('### 给小白的类比');
-      out.push(`你可以把 \`${mod.name}\` 想成一个加工机器：${mod.params.length ? '把原料（' + mod.params.map((p) => p.name).join('、') + '）放进去，' : ''}机器内部用几个临时盒子（变量）倒腾，最后 ${mod.returns ? '吐出成品（返回值）' : '完成加工'}。`);
-      out.push('');
-    }
-    out.push('### 怎么继续');
-    out.push('- 点击右上角「调试模式」，用一个具体输入走一遍；');
-    out.push('- 在设置里填入 API Key，让 AI 按你的等级重新讲解。');
+    out.push('## 执行流程');
+    const steps = lineSentences(mod);
+    if (!steps.length) steps.push(`第 ${mod.startLine} 行：${mod.purpose}`);
+    out.push(steps.map((s, i) => `${i + 1}. ${s}`).join('\n'));
     return out.join('\n');
   }
 
