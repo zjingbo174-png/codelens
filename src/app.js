@@ -108,6 +108,8 @@ public class BinarySearch {
     explain: { target: 'overall', content: '', status: 'idle', requestId: null, ai: false, cache: new Map(), seq: 0 },
     trace: { target: 'overall', data: null, index: 0, playing: false, timer: null, speed: 1, status: 'idle', cache: new Map(), hint: '' },
     selectedModuleId: null,
+    activeLine: 0,
+    pendingExplainLine: 0,
     busy: false,
     runId: 0,
     ocr: { text: '', busy: false, warm: false },
@@ -305,11 +307,13 @@ public class BinarySearch {
       const classes = ['code-line'];
       if (mod) classes.push('fn-start', 'module-start');
       if (selected && lineNo >= selected.startLine && lineNo <= selected.endLine) classes.push('in-module');
+      if (lineNo === state.activeLine) classes.push('line-active');
       if (state.trace.data && state.trace.data.steps[state.trace.index] && state.trace.data.steps[state.trace.index].line === lineNo) {
         classes.push('debug-current');
       }
       if (state.analysis) classes.push('clickable');
-      return `<div class="${classes.join(' ')}" data-line="${lineNo}"><span class="line-no">${lineNo}</span><span class="line-code">${lineHtml || ' '}</span></div>`;
+      const title = state.analysis ? ' title="点击定位到这一行的讲解"' : '';
+      return `<div class="${classes.join(' ')}" data-line="${lineNo}"${title}><span class="line-no">${lineNo}</span><span class="line-code">${lineHtml || ' '}</span></div>`;
     });
     dom.codeLines.innerHTML = html.join('');
   }
@@ -326,6 +330,13 @@ public class BinarySearch {
   function scrollCodeToLine(lineNo, smooth) {
     const el = dom.codeLines.querySelector(`.code-line[data-line="${lineNo}"]`);
     if (el) el.scrollIntoView({ block: 'center', behavior: smooth === false ? 'auto' : 'smooth' });
+  }
+
+  function markActiveCodeLine(line) {
+    if (!dom.codeLines) return;
+    $$('.code-line.line-active', dom.codeLines).forEach((el) => el.classList.remove('line-active'));
+    const el = dom.codeLines.querySelector(`.code-line[data-line="${line}"]`);
+    if (el) el.classList.add('line-active');
   }
 
   function showCodeView() {
@@ -644,6 +655,212 @@ public class BinarySearch {
     return `${state.codeHash}|${target}|${state.level}`;
   }
 
+  function codeLineCount() {
+    if (state.analysis && Array.isArray(state.analysis.lines)) return state.analysis.lines.length;
+    return String(state.code || '').split(/\r?\n/).length;
+  }
+
+  function currentExplainModule() {
+    if (!state.analysis || !state.explain.target || state.explain.target === 'overall') return null;
+    return state.analysis.modules.find((m) => m.id === state.explain.target) || null;
+  }
+
+  // 「执行流程」小节里可被定位的步骤（有序列表项，也兼容 AI 偶尔写成段落的情况）
+  function flowStepElements() {
+    if (!dom.explainContent) return [];
+    const flow = $$('h2', dom.explainContent).find((h) => /执行流程/.test(h.textContent || ''));
+    if (!flow) return [];
+    const items = [];
+    let node = flow.nextElementSibling;
+    while (node && node.tagName !== 'H2') {
+      if (node.tagName === 'OL' || node.tagName === 'UL') {
+        for (const li of Array.from(node.children)) {
+          if (li.tagName === 'LI') items.push(li);
+        }
+      } else if (node.tagName === 'P') {
+        items.push(node);
+      }
+      node = node.nextElementSibling;
+    }
+    return items;
+  }
+
+  function annotateExplainSteps() {
+    const items = flowStepElements();
+    if (!items.length) return [];
+    const mod = currentExplainModule();
+    const min = mod ? mod.startLine : 1;
+    const max = mod ? mod.endLine : codeLineCount();
+
+    for (const item of items) {
+      const text = item.textContent || '';
+      const exact = new Set();
+      const ranges = [];
+      const re = /第\s*(\d+)\s*(?:[-–—~～至到]\s*(\d+))?\s*行/g;
+      let m;
+      let first = null;
+      while ((m = re.exec(text))) {
+        const start = Number(m[1]);
+        if (!Number.isFinite(start)) continue;
+        if (first === null) first = start;
+        exact.add(start);
+        if (m[2]) {
+          const end = Number(m[2]);
+          if (Number.isFinite(end) && end >= start) ranges.push([start, end]);
+        }
+      }
+      if (first === null) continue;
+      item.classList.add('explain-step');
+      item.dataset.explainLine = String(first);
+      item.__explainExact = exact;
+      item.__explainRanges = ranges;
+    }
+
+    const steps = items.filter((el) => el.classList.contains('explain-step'));
+    for (let i = 0; i < steps.length; i++) {
+      const el = steps[i];
+      const start = Number(el.dataset.explainLine);
+      const next = steps[i + 1] ? Number(steps[i + 1].dataset.explainLine) : max + 1;
+      let end = next > start ? next - 1 : start;
+      end = Math.max(start, Math.min(end, max));
+      el.dataset.explainEnd = String(end);
+    }
+    return steps;
+  }
+
+  function findExplainStepForLine(line) {
+    if (!dom.explainContent) return null;
+    const items = $$('.explain-step', dom.explainContent);
+    if (!items.length) return null;
+    const mod = currentExplainModule();
+    const min = mod ? mod.startLine : 1;
+    const max = mod ? mod.endLine : codeLineCount();
+    if (line < min || line > max) return null;
+
+    // 1. 优先命中以「第 N 行」开头的步骤本身
+    for (const el of items) {
+      if (Number(el.dataset.explainLine) === line) return el;
+    }
+    // 2. 其次命中正文里提到「第 N 行」的步骤
+    for (const el of items) {
+      if (el.__explainExact && el.__explainExact.has(line)) return el;
+    }
+    // 3. 再命中「第 A-B 行」这样的范围（空行/注释行不参与范围匹配，避免落到整段入口步骤）
+    const sourceText = state.analysis ? String(state.analysis.lines[line - 1] || '').trim() : '';
+    const skipRange = !sourceText || /^(?:\/\/|#|\/\*|\*|<!--)/.test(sourceText);
+    if (!skipRange) {
+      for (const el of items) {
+        for (const [a, b] of el.__explainRanges || []) {
+          if (line >= a && line <= b) return el;
+        }
+      }
+    }
+    // 4. 最后退到最近的前一个步骤，保证点击空白/注释行也有落点
+    let best = null;
+    let bestScore = Infinity;
+    for (const el of items) {
+      const anchor = Number(el.dataset.explainLine);
+      if (!Number.isFinite(anchor) || anchor < min || anchor > max) continue;
+      const score = anchor <= line ? line - anchor : (anchor - line) * 1.6;
+      if (score < bestScore) {
+        bestScore = score;
+        best = el;
+      }
+    }
+    return best;
+  }
+
+  function restoreExplainActiveStep() {
+    if (!state.activeLine || !String(state.explain.content || '').trim()) return;
+    const step = findExplainStepForLine(state.activeLine);
+    if (!step) return;
+    $$('.explain-step.active', dom.explainContent).forEach((el) => el.classList.remove('active'));
+    step.classList.add('active');
+  }
+
+  function focusExplainLine(line) {
+    if (!dom.explainContent || !String(state.explain.content || '').trim()) return false;
+    annotateExplainSteps();
+    const step = findExplainStepForLine(line);
+    if (!step) return false;
+    const switched = state.activeTab !== 'explain';
+    if (switched) setTab('explain');
+    const activate = () => {
+      $$('.explain-step.active', dom.explainContent).forEach((el) => el.classList.remove('active'));
+      step.classList.add('active');
+      step.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    };
+    if (switched) {
+      requestAnimationFrame(activate);
+    } else {
+      activate();
+    }
+    return true;
+  }
+
+  function applyPendingExplainJump() {
+    if (!state.pendingExplainLine) return;
+    if (state.explain.status === 'streaming') return;
+    if (!String(state.explain.content || '').trim()) return;
+    const line = state.pendingExplainLine;
+    state.pendingExplainLine = 0;
+    setTimeout(() => {
+      if (!focusExplainLine(line)) {
+        toast(`讲解里暂时没有第 ${line} 行的对应步骤`, 'warn', 3000);
+      }
+    }, 70);
+  }
+
+  async function jumpToLineExplain(line) {
+    if (!state.analysis) return;
+    if (!Number.isFinite(line) || line < 1 || line > codeLineCount()) return;
+
+    const clicked = A.getModuleAtLine(state.analysis, line);
+    const cur = currentExplainModule();
+    let target = state.explain.target || 'overall';
+
+    // 当前讲解只覆盖某个函数时，点到别的函数/顶层代码就切换到对应范围
+    if (cur && (line < cur.startLine || line > cur.endLine)) {
+      target = clicked && clicked.kind !== 'block' ? clicked.id : 'overall';
+    }
+
+    if (target !== state.explain.target) {
+      // 交给 generateExplain 处理：它会中止旧请求、按缓存/本地/AI 重新生成
+      state.pendingExplainLine = line;
+      await generateExplain(target, {});
+      return;
+    }
+
+    if (state.explain.status === 'streaming') {
+      state.pendingExplainLine = line;
+      if (state.activeTab !== 'explain') setTab('explain');
+      toast(`讲解生成中，完成后会自动定位到第 ${line} 行`, 'info', 2200);
+      return;
+    }
+
+    if (!String(state.explain.content || '').trim()) {
+      state.pendingExplainLine = line;
+      await generateExplain(target, {});
+      return;
+    }
+
+    if (!focusExplainLine(line)) {
+      if (state.activeTab !== 'explain') setTab('explain');
+      toast(`讲解里没有第 ${line} 行的对应步骤，可以点「重新讲解」`, 'warn', 3200);
+    }
+  }
+
+  function handleCodeLineClick(line) {
+    if (!state.analysis) return;
+    if (!Number.isFinite(line) || line < 1 || line > codeLineCount()) return;
+    state.activeLine = line;
+    markActiveCodeLine(line);
+    renderExplainMeta();
+    const mod = A.getModuleAtLine(state.analysis, line);
+    if (mod && mod.id !== state.selectedModuleId) selectModule(mod.id);
+    jumpToLineExplain(line).catch((err) => toast('定位讲解失败：' + cleanErr(err), 'err', 3600));
+  }
+
   function renderExplain() {
     if (!state.analysis) {
       dom.explainEmpty.hidden = false;
@@ -666,6 +883,9 @@ public class BinarySearch {
       dom.explainContent.innerHTML = '';
     }
     renderExplainMeta();
+    annotateExplainSteps();
+    restoreExplainActiveStep();
+    applyPendingExplainJump();
   }
 
   function renderExplainMeta() {
@@ -677,7 +897,10 @@ public class BinarySearch {
     const level = levelMeta(state.level);
     const aiLabel = state.config.hasKey ? (state.explain.ai ? 'AI 生成' : '待生成') : '本地解析';
     const streaming = state.explain.status === 'streaming' ? '<span class="streaming">正在生成</span>' : '';
-    dom.explainMeta.innerHTML = `<span class="pill level">${level.icon} ${level.name}</span><span class="pill">${esc(target)}</span><span class="pill">${aiLabel}</span>${streaming}`;
+    const loc = state.activeLine && String(state.explain.content || '').trim()
+      ? `<span class="pill loc">第 ${state.activeLine} 行</span>`
+      : '';
+    dom.explainMeta.innerHTML = `<span class="pill level">${level.icon} ${level.name}</span><span class="pill">${esc(target)}</span><span class="pill">${aiLabel}</span>${loc}${streaming}`;
   }
 
   async function generateExplain(target, opts) {
@@ -1009,6 +1232,8 @@ public class BinarySearch {
     state.codeHash = hash(code);
     state.explain = { target: 'overall', content: '', status: 'idle', requestId: null, ai: false, cache: new Map(), seq: 0 };
     state.trace = { target: 'overall', data: null, index: 0, playing: false, timer: null, speed: state.trace.speed || 1, status: 'idle', cache: new Map(), hint: '' };
+    state.activeLine = 0;
+    state.pendingExplainLine = 0;
     const first = analysis.modules.find((m) => m.kind !== 'class') || analysis.modules[0];
     state.selectedModuleId = first ? first.id : null;
     state.explain.target = 'overall';
@@ -1253,6 +1478,8 @@ public class BinarySearch {
     state.analysis = null;
     state.explain.content = '';
     state.trace.data = null;
+    state.activeLine = 0;
+    state.pendingExplainLine = 0;
     showEditor(true);
     updateLangPill();
     renderOverview();
@@ -1424,6 +1651,8 @@ public class BinarySearch {
     state.explain.content = '';
     state.trace.data = null;
     state.selectedModuleId = null;
+    state.activeLine = 0;
+    state.pendingExplainLine = 0;
     dom.codeInput.value = s.code;
     dom.langSelect.value = 'auto';
     showEditor(false);
@@ -1491,6 +1720,8 @@ public class BinarySearch {
       state.explain.content = '';
       state.trace.data = null;
       state.selectedModuleId = null;
+      state.activeLine = 0;
+      state.pendingExplainLine = 0;
       showEditor(true);
       updateEditorNow();
       updateLangPill();
@@ -1619,9 +1850,7 @@ public class BinarySearch {
     dom.codeLines.addEventListener('click', (e) => {
       const el = e.target.closest('.code-line');
       if (!el || !state.analysis) return;
-      const line = Number(el.dataset.line);
-      const mod = A.getModuleAtLine(state.analysis, line);
-      if (mod) selectModule(mod.id);
+      handleCodeLineClick(Number(el.dataset.line));
     });
     dom.codeLines.addEventListener('dblclick', (e) => {
       const el = e.target.closest('.code-line');
@@ -1834,6 +2063,7 @@ public class BinarySearch {
       generateTrace,
       setTab,
       selectModule,
+      jumpToLine: handleCodeLineClick,
       captureAll,
       setLevel,
       testOcr: async (dataUrl) => {

@@ -747,6 +747,10 @@ async function runCapture(win, dir) {
     await sleep(900);
     await shot('02-explain.png');
 
+    await js('window.__codelens.jumpToLine(7)');
+    await sleep(900);
+    await shot('08-line-jump.png');
+
     captureLog('trace start');
     await Promise.race([js('window.__codelens.generateTrace("")'), sleep(180000)]);
     captureLog('trace done');

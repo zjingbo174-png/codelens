@@ -1,7 +1,7 @@
 {
   "name": "codelens",
   "productName": "码镜 CodeLens",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "码镜 CodeLens —— 面向 AI 时代的多语言代码讲解与调试演示桌面应用",
   "main": "main.js",
   "author": "zjingbo174-png",

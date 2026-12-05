@@ -341,6 +341,28 @@
       const returns = c.returns ? `，返回 ${c.returns}` : '';
       return `调用 \`${c.raw || c.name}\`（${kind}）${desc ? '：' + desc : ''}${params}${returns}`;
     };
+    const lineStep = (ln, m) => {
+      const text = String(analysis.lines[ln - 1] || '').trim();
+      if (!text) return null;
+      if (/^(?:\/\/|#|\/\*|\*|<!--)/.test(text)) return null;
+      if (/^[}\]){]+[;,]?$/.test(text)) return null;
+      const vars = (m ? m.variables : []).filter((v) => v.line === ln);
+      const calls = (m ? m.calls : []).filter((c) => c.line === ln);
+      const bits = [];
+      if (vars.length) bits.push(vars.map((v) => `变量 \`${v.name}\` ${varText(v)}`).join('；'));
+      if (calls.length) bits.push(calls.map(callText).join('；'));
+      if (!bits.length) {
+        const reassign = text.match(/^(?:const |let |var |final |int |long |float |double |boolean |String |let mut |\$)?([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=(?!=)\s*(.+?);?$/);
+        if (reassign && !/^(if|for|while)\b/.test(text)) bits.push(`更新变量 \`${reassign[1]}\` 为 \`${reassign[2]}\``);
+        else if (/^(if|elif|else|while|for|switch|case|when|match)\b/.test(text)) bits.push(`判断或循环 \`${text}\``);
+        else if (/^(return|yield)\b/.test(text)) bits.push(`返回 \`${text}\``);
+        else if (/^(break|continue)\b/.test(text)) bits.push(`流程控制 \`${text}\``);
+        else bits.push(`执行 \`${text}\``);
+      } else {
+        bits.push(`对应代码 \`${text}\``);
+      }
+      return `第 ${ln} 行：${bits.join('；')}。`;
+    };
     const lineSentences = (m) => {
       const steps = [];
       for (let ln = m.startLine; ln <= m.endLine && steps.length < 60; ln++) {
@@ -355,22 +377,8 @@
           steps.push(`第 ${ln} 行：定义${m.kind === 'method' ? '方法' : m.kind === 'class' ? '类' : '函数'} \`${m.name}\`，参数：${params}。`);
           continue;
         }
-        const vars = m.variables.filter((v) => v.line === ln);
-        const calls = m.calls.filter((c) => c.line === ln);
-        const bits = [];
-        if (vars.length) bits.push(vars.map((v) => `变量 \`${v.name}\` ${varText(v)}`).join('；'));
-        if (calls.length) bits.push(calls.map(callText).join('；'));
-        if (!bits.length) {
-          const reassign = text.match(/^(?:const |let |var |final |int |long |float |double |boolean |String |let mut |\$)?([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=(?!=)\s*(.+?);?$/);
-          if (reassign && !/^(if|for|while)\b/.test(text)) bits.push(`更新变量 \`${reassign[1]}\` 为 \`${reassign[2]}\``);
-          else if (/^(if|elif|else|while|for|switch|case|when|match)\b/.test(text)) bits.push(`判断或循环 \`${text}\``);
-          else if (/^(return|yield)\b/.test(text)) bits.push(`返回 \`${text}\``);
-          else if (/^(break|continue)\b/.test(text)) bits.push(`流程控制 \`${text}\``);
-          else bits.push(`执行 \`${text}\``);
-        } else {
-          bits.push(`对应代码 \`${text}\``);
-        }
-        steps.push(`第 ${ln} 行：${bits.join('；')}。`);
+        const step = lineStep(ln, m);
+        if (step) steps.push(step);
       }
       return steps;
     };
@@ -381,16 +389,25 @@
       out.push('');
       out.push('## 执行流程');
       const steps = [];
+      const covered = new Set();
       for (const m of analysis.modules) {
+        for (let ln = m.startLine; ln <= m.endLine; ln++) covered.add(ln);
         if (m.kind === 'class') {
           steps.push(`定义类 \`${m.name}\`（第 ${m.startLine}-${m.endLine} 行）：${m.purpose}`);
         }
       }
       for (const m of analysis.modules) {
         if (m.kind === 'class') continue;
+        steps.push(`进入${m.kind === 'method' ? '方法' : '函数'} \`${m.name}\`（第 ${m.startLine}-${m.endLine} 行）：${m.purpose}`);
         const flow = lineSentences(m);
-        const bodyFlow = flow.length > 1 ? flow.slice(1) : flow;
-        steps.push(`进入${m.kind === 'method' ? '方法' : '函数'} \`${m.name}\`（第 ${m.startLine}-${m.endLine} 行）：${m.purpose} ${bodyFlow.join(' ')}`);
+        const bodyFlow = flow.length > 1 ? flow.slice(1) : [];
+        for (const s of bodyFlow) steps.push(s);
+      }
+      // 顶层代码（不在任何函数/类里的行）也要有落点，方便点击定位
+      for (let ln = 1; ln <= analysis.lines.length; ln++) {
+        if (covered.has(ln)) continue;
+        const step = lineStep(ln, null);
+        if (step) steps.push(step);
       }
       if (!steps.length) steps.push('按从上到下的顺序执行顶层代码。');
       out.push(steps.map((s, i) => `${i + 1}. ${s}`).join('\n'));
