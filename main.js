@@ -1,0 +1,779 @@
+'use strict';
+
+const { app, BrowserWindow, ipcMain, net, dialog, shell, safeStorage, clipboard } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const { execFile } = require('child_process');
+const crypto = require('crypto');
+const http = require('http');
+const Tesseract = require('tesseract.js');
+
+app.setName('CodeLens');
+app.setAppUserModelId('com.codelens.app');
+
+const isDev = !app.isPackaged;
+const controllers = new Map();
+let mainWindow = null;
+
+// ---------------------------------------------------------------------------
+// Config (API key stored encrypted with the OS keychain when available)
+// ---------------------------------------------------------------------------
+function configPath() {
+  return path.join(app.getPath('userData'), 'config.json');
+}
+
+function readRawConfig() {
+  try {
+    return JSON.parse(fs.readFileSync(configPath(), 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+function decryptKey(raw) {
+  if (!raw) return '';
+  try {
+    if (raw.startsWith('v1:')) {
+      const buf = Buffer.from(raw.slice(3), 'base64');
+      return safeStorage.decryptString(buf);
+    }
+    return raw; // legacy/plain
+  } catch {
+    return '';
+  }
+}
+
+function encryptKey(key) {
+  if (!key) return '';
+  try {
+    if (safeStorage.isEncryptionAvailable()) {
+      return 'v1:' + safeStorage.encryptString(key).toString('base64');
+    }
+  } catch {
+    /* fall through to plain text */
+  }
+  return key;
+}
+
+function detectLocalDeepSeekKey() {
+  const envKey = process.env.DEEPSEEK_API_KEY;
+  if (envKey && envKey.startsWith('sk-')) return envKey;
+  return '';
+}
+
+let config = null;
+
+function loadConfig() {
+  const raw = readRawConfig();
+  config = {
+    apiBase: raw.apiBase || 'https://api.deepseek.com/v1',
+    model: raw.model || 'deepseek-chat',
+    apiKey: decryptKey(raw.apiKey),
+    keySource: raw.keySource || '',
+    keyCleared: !!raw.keyCleared,
+    firstRunDone: !!raw.firstRunDone,
+  };
+
+  if (!config.apiKey && !config.keyCleared) {
+    const auto = detectLocalDeepSeekKey();
+    if (auto) {
+      config.apiKey = auto;
+      config.keySource = 'auto';
+    }
+  }
+  if (process.env.CODELENS_DISABLE_AI === '1') {
+    config.apiKey = '';
+    config.keySource = '';
+  }
+  if (!config.firstRunDone) {
+    config.firstRunDone = true;
+    persistConfig();
+  }
+}
+
+function persistConfig() {
+  try {
+    fs.mkdirSync(path.dirname(configPath()), { recursive: true });
+    fs.writeFileSync(
+      configPath(),
+      JSON.stringify(
+        {
+          apiBase: config.apiBase,
+          model: config.model,
+          apiKey: encryptKey(config.apiKey),
+          keySource: config.keySource,
+          keyCleared: !!config.keyCleared,
+          firstRunDone: true,
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+    return true;
+  } catch (err) {
+    console.error('Failed to save config', err);
+    return false;
+  }
+}
+
+function publicConfig() {
+  const key = config.apiKey || '';
+  return {
+    apiBase: config.apiBase,
+    model: config.model,
+    hasKey: !!key,
+    keyHint: key ? 'sk-••••••' : '',
+    keySource: config.keySource,
+    encryption: (() => {
+      try {
+        return safeStorage.isEncryptionAvailable();
+      } catch {
+        return false;
+      }
+    })(),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// AI request helpers
+// ---------------------------------------------------------------------------
+function normalizeBase(base) {
+  let b = String(base || 'https://api.deepseek.com/v1').trim().replace(/\/+$/, '');
+  if (!/\/v\d+$/.test(b) && !/\/chat\/completions$/.test(b)) {
+    if (/api\.deepseek\.com$/i.test(b)) b += '/v1';
+  }
+  return b;
+}
+
+function chatEndpoint(base) {
+  const b = normalizeBase(base);
+  return /\/chat\/completions$/.test(b) ? b : `${b}/chat/completions`;
+}
+
+function cleanApiError(status, text) {
+  let detail = '';
+  try {
+    const j = JSON.parse(text);
+    detail = j.error?.message || j.message || '';
+  } catch {
+    detail = String(text || '').slice(0, 300);
+  }
+  if (status === 401) return 'API 密钥无效或已过期，请在设置中检查密钥。';
+  if (status === 402) return '账户余额不足，请到模型服务商充值后再试。';
+  if (status === 429) return '请求过于频繁（429），请稍后再试。';
+  if (status >= 500) return `模型服务暂时不可用（${status}）${detail ? '：' + detail : ''}`;
+  return `请求失败（${status}）${detail ? '：' + detail : ''}`;
+}
+
+async function callChat({ messages, json = false, stream = false, temperature = 0.3, maxTokens = 4096, onDelta = null, signal }) {
+  if (!config.apiKey) {
+    const err = new Error('NO_KEY');
+    err.code = 'NO_KEY';
+    throw err;
+  }
+  const endpoint = chatEndpoint(config.apiBase);
+  const body = {
+    model: config.model,
+    messages,
+    temperature,
+    max_tokens: maxTokens,
+    stream: !!stream,
+  };
+  if (json) body.response_format = { type: 'json_object' };
+
+  const timeout = setTimeout(() => {
+    try {
+      controllersAbort(signal);
+    } catch {
+      /* noop */
+    }
+  }, 180000);
+
+  function controllersAbort(sig) {
+    if (sig && sig.abort) sig.abort();
+  }
+
+  let res;
+  try {
+    res = await net.fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.apiKey}`,
+      },
+      body: JSON.stringify(body),
+      signal,
+    });
+  } catch (err) {
+    clearTimeout(timeout);
+    if (err && (err.name === 'AbortError' || signal?.aborted)) {
+      const e = new Error('已取消');
+      e.code = 'ABORTED';
+      throw e;
+    }
+    const e = new Error(`无法连接模型服务：${err?.message || err}`);
+    e.code = 'NETWORK';
+    throw e;
+  }
+
+  if (!res.ok) {
+    clearTimeout(timeout);
+    const text = await res.text().catch(() => '');
+    throw new Error(cleanApiError(res.status, text));
+  }
+
+  try {
+    if (!stream) {
+      const data = await res.json();
+      const content = data?.choices?.[0]?.message?.content || '';
+      if (!content) throw new Error('模型返回了空内容，请重试。');
+      return content;
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let full = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buffer.indexOf('\n\n')) >= 0) {
+        const chunk = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        for (const line of chunk.split('\n')) {
+          if (!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === '[DONE]') continue;
+          try {
+            const j = JSON.parse(payload);
+            const delta = j.choices?.[0]?.delta?.content || '';
+            if (delta) {
+              full += delta;
+              if (onDelta) onDelta(delta);
+            }
+          } catch {
+            /* ignore malformed keep-alive */
+          }
+        }
+      }
+    }
+    return full;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// OCR: Tesseract.js first (much better on code), Windows OCR as fallback
+// ---------------------------------------------------------------------------
+let tesseractWorkerPromise = null;
+let ocrServer = null;
+
+function tesseractLangPath() {
+  return path.join(__dirname, 'ocr-lang').replace(/\\/g, '/');
+}
+
+// tesseract.js 在 Electron 主进程里会走浏览器分支，只接受 URL 形式的 langPath，
+// 因此起一个只监听 127.0.0.1 的临时静态服务器来提供本地语言包。
+function ensureOcrServer() {
+  if (ocrServer) return Promise.resolve(ocrServer);
+  return new Promise((resolve, reject) => {
+    const baseDir = path.join(__dirname, 'ocr-lang');
+    const server = http.createServer((req, res) => {
+      try {
+        const name = decodeURIComponent(String(req.url || '').split('?')[0]).replace(/^\/+/, '');
+        if (!/^(?:eng|chi_sim)\.traineddata\.gz$/.test(name)) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        const file = path.join(baseDir, name);
+        const data = fs.readFileSync(file);
+        res.writeHead(200, { 'Content-Type': 'application/gzip', 'Content-Length': data.length });
+        res.end(data);
+      } catch {
+        res.writeHead(404);
+        res.end();
+      }
+    });
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      ocrServer = { server, base: `http://127.0.0.1:${port}` };
+      resolve(ocrServer);
+    });
+  });
+}
+
+async function getTesseractWorker() {
+  if (!tesseractWorkerPromise) {
+    const cachePath = path.join(app.getPath('userData'), 'tesseract-cache');
+    try {
+      fs.mkdirSync(cachePath, { recursive: true });
+    } catch {
+      /* ignore */
+    }
+    tesseractWorkerPromise = (async () => {
+      const local = await ensureOcrServer();
+      const worker = await Tesseract.createWorker('eng+chi_sim', 1, {
+        langPath: local.base,
+        gzip: true,
+        cachePath,
+        logger: () => {},
+        errorHandler: (err) => console.error('tesseract worker error', err),
+      });
+      await worker.setParameters({
+        tessedit_pageseg_mode: '6',
+        preserve_interword_spaces: '1',
+      });
+      return worker;
+    })().catch((err) => {
+      tesseractWorkerPromise = null;
+      throw err;
+    });
+  }
+  return tesseractWorkerPromise;
+}
+
+function cleanOcrTextMain(text) {
+  let out = String(text || '')
+    .replace(/[（]/g, '(').replace(/[）]/g, ')')
+    .replace(/[［【]/g, '[').replace(/[］】]/g, ']')
+    .replace(/[｛]/g, '{').replace(/[｝]/g, '}')
+    .replace(/[，]/g, ',').replace(/[；]/g, ';').replace(/[：]/g, ':')
+    .replace(/[。]/g, '.').replace(/[＝]/g, '=').replace(/[＋]/g, '+')
+    .replace(/[－]/g, '-').replace(/[＊]/g, '*').replace(/[／]/g, '/')
+    .replace(/[＜]/g, '<').replace(/[＞]/g, '>').replace(/[＿]/g, '_')
+    .replace(/[“”]/g, '"').replace(/[‘’]/g, "'")
+    .replace(/[｜]/g, '|').replace(/[＆]/g, '&')
+    .replace(/\u200b/g, '')
+    .replace(/\u00a0/g, ' ');
+  out = out.replace(/([\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])/g, '$1');
+  out = out.replace(/\s+([,;:)\]}]])/g, '$1');
+  out = out.replace(/([,;])\s*/g, '$1 ');
+  out = out.replace(/\s+([([{<])/g, '$1');
+  out = out.replace(/([([{<])\s+/g, '$1');
+  out = out.replace(/[ ]{2,}/g, ' ');
+  return out.trimEnd();
+}
+
+function buildTesseractCode(data) {
+  const lines = (data.lines || []).filter((l) => l && l.text && l.text.trim());
+  if (!lines.length) return '';
+  const asciiWords = [];
+  for (const line of lines) {
+    for (const word of line.words || []) {
+      if (/^[\x20-\x7E]+$/.test(word.text || '')) asciiWords.push(word);
+    }
+  }
+  const widths = asciiWords
+    .map((w) => (w.bbox.x1 - w.bbox.x0) / Math.max(1, w.text.length))
+    .filter((n) => n > 3)
+    .sort((a, b) => a - b);
+  let charW = widths.length ? Math.max(5, Math.min(30, widths[Math.floor(widths.length / 2)])) : 12;
+  const baseX = Math.min(...lines.map((l) => l.bbox.x0));
+
+  // 缩进推断：同一段代码的起始 x 往往落在几个固定档位上，取最小档位差作为一级缩进（默认 4 空格）
+  const xs = Array.from(new Set(lines.map((l) => Math.round(l.bbox.x0)))).sort((a, b) => a - b);
+  const diffs = xs.slice(1).map((x, i) => x - xs[i]).filter((d) => d > 4 && d < 200);
+  if (diffs.length) {
+    const step = Math.min(...diffs);
+    if (step >= 8) charW = step / 4;
+  }
+
+  return lines
+    .map((line) => {
+      const text = cleanOcrTextMain(String(line.text || '').replace(/\n/g, '').trim());
+      const indent = Math.max(0, Math.min(80, Math.round(Math.round((line.bbox.x0 - baseX) / charW) / 4) * 4));
+      return ' '.repeat(indent) + text;
+    })
+    .join('\n');
+}
+
+async function runTesseract(imagePath) {
+  const worker = await getTesseractWorker();
+  const { data } = await worker.recognize(imagePath);
+  const code = buildTesseractCode(data);
+  if (!code.trim()) throw new Error('Tesseract 没有识别到文字');
+  return { code, lines: (data.lines || []).length, confidence: data.confidence };
+}
+
+function ocrScriptPath() {
+  if (app.isPackaged) {
+    const unpacked = path.join(process.resourcesPath, 'app.asar.unpacked', 'scripts', 'ocr.ps1');
+    if (fs.existsSync(unpacked)) return unpacked;
+  }
+  return path.join(__dirname, 'scripts', 'ocr.ps1');
+}
+
+function runOcr(imagePath) {
+  return new Promise((resolve, reject) => {
+    const outPath = path.join(os.tmpdir(), `codelens-ocr-${Date.now()}.json`);
+    const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const args = [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      ocrScriptPath(),
+      '-ImagePath',
+      imagePath,
+      '-OutFile',
+      outPath,
+    ];
+    execFile(ps, args, { timeout: 90000, windowsHide: true, maxBuffer: 1024 * 1024 * 8 }, (err, stdout, stderr) => {
+      if (err) {
+        reject(new Error(`截图识别失败：${(stderr || stdout || err.message || '').toString().trim().slice(0, 400)}`));
+        return;
+      }
+      try {
+        const data = JSON.parse(fs.readFileSync(outPath, 'utf8'));
+        resolve(data);
+      } catch (readErr) {
+        reject(new Error('截图识别结果解析失败：' + readErr.message));
+      } finally {
+        fs.unlink(outPath, () => {});
+      }
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// IPC
+// ---------------------------------------------------------------------------
+ipcMain.handle('config:get', () => publicConfig());
+
+ipcMain.handle('config:save', (_evt, payload) => {
+  const p = payload || {};
+  if (typeof p.apiBase === 'string' && p.apiBase.trim()) config.apiBase = normalizeBase(p.apiBase);
+  if (typeof p.model === 'string' && p.model.trim()) config.model = p.model.trim();
+  if (typeof p.apiKey === 'string' && p.apiKey.trim()) {
+    config.apiKey = p.apiKey.trim();
+    config.keySource = 'manual';
+    config.keyCleared = false;
+  }
+  if (p.clearKey) {
+    config.apiKey = '';
+    config.keySource = '';
+    config.keyCleared = true;
+  }
+  const ok = persistConfig();
+  return { ok, config: publicConfig() };
+});
+
+ipcMain.handle('ai:test', async (_evt, payload) => {
+  const candidate = { ...config };
+  if (payload && typeof payload.apiKey === 'string' && payload.apiKey.trim()) candidate.apiKey = payload.apiKey.trim();
+  if (payload && payload.apiBase) candidate.apiBase = payload.apiBase;
+  if (payload && payload.model) candidate.model = payload.model;
+
+  const saved = { ...config };
+  config = candidate;
+  try {
+    const content = await callChat({
+      messages: [{ role: 'user', content: '回复两个字：正常' }],
+      maxTokens: 16,
+      temperature: 0,
+    });
+    return { ok: true, reply: content.trim().slice(0, 40), config: publicConfig() };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  } finally {
+    config = saved;
+  }
+});
+
+ipcMain.handle('ai:chat', async (event, payload) => {
+  const { requestId, messages, json, stream, temperature, maxTokens } = payload || {};
+  const controller = new AbortController();
+  if (requestId) controllers.set(requestId, controller);
+  try {
+    const content = await callChat({
+      messages,
+      json: !!json,
+      stream: !!stream,
+      temperature: typeof temperature === 'number' ? temperature : 0.3,
+      maxTokens: maxTokens || 4096,
+      signal: controller.signal,
+      onDelta: (text) => {
+        if (!event.sender.isDestroyed()) event.sender.send('ai:delta', { requestId, text });
+      },
+    });
+    return { ok: true, content };
+  } catch (err) {
+    return { ok: false, error: err.message, code: err.code || 'ERROR' };
+  } finally {
+    if (requestId) controllers.delete(requestId);
+  }
+});
+
+ipcMain.handle('ai:abort', (_evt, requestId) => {
+  const c = controllers.get(requestId);
+  if (c) c.abort();
+  return true;
+});
+
+ipcMain.handle('ocr:warm', async () => {
+  try {
+    await getTesseractWorker();
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+ipcMain.handle('ocr:recognize', async (_evt, dataUrl) => {  if (!dataUrl || typeof dataUrl !== 'string') throw new Error('没有收到图片数据');
+  const m = dataUrl.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/);
+  if (!m) throw new Error('图片格式不受支持');
+  const ext = m[1] === 'jpeg' ? 'jpg' : m[1];
+  const file = path.join(os.tmpdir(), `codelens-shot-${crypto.randomBytes(6).toString('hex')}.${ext}`);
+  fs.writeFileSync(file, Buffer.from(m[2], 'base64'));
+  try {
+    try {
+      const tess = await runTesseract(file);
+      return { engine: 'tesseract', ...tess };
+    } catch (err) {
+      console.error('Tesseract OCR failed, falling back to Windows OCR:', err && err.message);
+      const data = await runOcr(file);
+      return { engine: 'windows', code: '', ...data };
+    }
+  } finally {
+    fs.unlink(file, () => {});
+  }
+});
+
+ipcMain.handle('clipboard:read-image', () => {
+  try {
+    const image = clipboard.readImage();
+    if (!image || image.isEmpty()) return '';
+    return 'data:image/png;base64,' + image.toPNG().toString('base64');
+  } catch {
+    return '';
+  }
+});
+
+ipcMain.handle('file:save', async (_evt, { defaultName, content }) => {
+  const win = BrowserWindow.getFocusedWindow() || mainWindow;
+  const { canceled, filePath } = await dialog.showSaveDialog(win, {
+    title: '导出讲解',
+    defaultPath: defaultName || 'codelens-notes.md',
+    filters: [
+      { name: 'Markdown', extensions: ['md'] },
+      { name: '文本文件', extensions: ['txt'] },
+    ],
+  });
+  if (canceled || !filePath) return { ok: false };
+  fs.writeFileSync(filePath, content, 'utf8');
+  return { ok: true, filePath };
+});
+
+ipcMain.handle('shell:open', (_evt, url) => {
+  if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+  return true;
+});
+
+ipcMain.handle('app:info', () => ({
+  version: app.getVersion(),
+  electron: process.versions.electron,
+  platform: process.platform,
+  userData: app.getPath('userData'),
+}));
+
+// ---------------------------------------------------------------------------
+// Window
+// ---------------------------------------------------------------------------
+const CAPTURE_DIR = process.env.CODELENS_CAPTURE_DIR || '';
+
+function captureLog(message) {
+  if (!CAPTURE_DIR) return;
+  try {
+    fs.mkdirSync(CAPTURE_DIR, { recursive: true });
+    fs.appendFileSync(path.join(CAPTURE_DIR, 'capture.log'), `[${new Date().toISOString()}] ${message}\n`, 'utf8');
+  } catch {
+    /* ignore */
+  }
+}
+
+async function runCapture(win, dir) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const js = (code) => win.webContents.executeJavaScript(code, true);
+  const shot = async (name) => {
+    const image = await win.webContents.capturePage();
+    fs.writeFileSync(path.join(dir, name), image.toPNG());
+    captureLog('saved ' + name);
+  };
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    await sleep(1800);
+    captureLog('captureAll start');
+    await Promise.race([js('window.__codelens.captureAll()'), sleep(240000)]);
+    captureLog('captureAll done');
+    await sleep(1200);
+    await shot('01-overview.png');
+
+    await js('window.__codelens.setTab("explain")');
+    await sleep(900);
+    await shot('02-explain.png');
+
+    captureLog('trace start');
+    await Promise.race([js('window.__codelens.generateTrace("")'), sleep(180000)]);
+    captureLog('trace done');
+    await sleep(1600);
+    await js('window.__codelens.setTab("debug")');
+    await sleep(1000);
+    await shot('03-debug.png');
+
+    await js('window.__codelens.setTab("overview")');
+    await js('document.getElementById("btnSettings").click()');
+    await sleep(700);
+    await shot('04-settings.png');
+    await js('document.getElementById("btnSettingsClose").click()');
+    await sleep(300);
+    await js('document.querySelector(`.src-tab[data-srctab="image"]`).click()');
+    await sleep(900);
+    await shot('05-image.png');
+    await js('document.getElementById("btnEdit").click()');
+    await sleep(700);
+    await shot('07-editor.png');
+  } catch (err) {
+    captureLog('CAPTURE ERROR: ' + (err && (err.stack || err.message || err)));
+  } finally {
+    await sleep(400);
+    app.quit();
+  }
+}
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1460,
+    height: 940,
+    minWidth: 1080,
+    minHeight: 700,
+    show: false,
+    backgroundColor: '#080d1a',
+    title: '码镜 CodeLens',
+    icon: path.join(__dirname, 'assets', 'icon.png'),
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+    },
+  });
+
+  mainWindow.removeMenu();
+  mainWindow.loadFile(path.join(__dirname, 'src', 'index.html'));
+
+  mainWindow.once('ready-to-show', () => {
+    mainWindow.show();
+    if (process.env.CODELENS_DEVTOOLS === '1') mainWindow.webContents.openDevTools({ mode: 'detach' });
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+
+  mainWindow.webContents.on('console-message', (_e, level, message, line, sourceId) => {
+    if (isDev || process.env.CODELENS_LOG === '1' || CAPTURE_DIR) {
+      console.log(`[renderer:${level}] ${message} (${sourceId}:${line})`);
+    }
+    if (CAPTURE_DIR) captureLog(`[renderer:${level}] ${message} (${sourceId}:${line})`);
+  });
+
+  if (CAPTURE_DIR) {
+    mainWindow.webContents.once('did-finish-load', () => {
+      setTimeout(() => runCapture(mainWindow, CAPTURE_DIR), 600);
+    });
+  }
+
+  if (process.env.CODELENS_EVAL) {
+    mainWindow.webContents.once('did-finish-load', async () => {
+      await new Promise((r) => setTimeout(r, 1500));
+      try {
+        const result = await mainWindow.webContents.executeJavaScript(process.env.CODELENS_EVAL, true);
+        console.log('EVAL RESULT:', result);
+      } catch (err) {
+        console.error('EVAL FAILED', err);
+      } finally {
+        setTimeout(() => app.quit(), 500);
+      }
+    });
+  }
+
+  if (process.env.CODELENS_TEST_IMAGE) {
+    mainWindow.webContents.once('did-finish-load', async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      try {
+        await sleep(1200);
+        const image = fs.readFileSync(process.env.CODELENS_TEST_IMAGE);
+        const dataUrl = 'data:image/png;base64,' + image.toString('base64');
+        const code = await mainWindow.webContents.executeJavaScript(`window.__codelens.testImage(${JSON.stringify(dataUrl)})`, true);
+        console.log('OCR IMAGE FLOW RESULT:\n' + code);
+        await sleep(800);
+        if (process.env.CODELENS_TEST_IMAGE_OUT) {
+          const shot = await mainWindow.webContents.capturePage();
+          fs.writeFileSync(process.env.CODELENS_TEST_IMAGE_OUT, shot.toPNG());
+        }
+      } catch (err) {
+        console.error('OCR IMAGE FLOW FAILED', err);
+        captureLog('OCR IMAGE FLOW FAILED ' + (err.stack || err.message));
+      } finally {
+        setTimeout(() => app.quit(), 600);
+      }
+    });
+  }
+
+  if (process.env.CODELENS_TEST_OCR) {
+    mainWindow.webContents.once('did-finish-load', async () => {
+      try {
+        const image = fs.readFileSync(process.env.CODELENS_TEST_OCR);
+        const dataUrl = 'data:image/png;base64,' + image.toString('base64');
+        const result = await mainWindow.webContents.executeJavaScript(`window.__codelens.testOcr(${JSON.stringify(dataUrl)})`, true);
+        console.log('OCR TEST RESULT:\n' + result.code);
+        fs.writeFileSync(path.join(process.cwd(), 'ocr-test-result.txt'), result.code, 'utf8');
+        captureLog('OCR tested lines=' + result.lines + ' language=' + result.language);
+      } catch (err) {
+        console.error('OCR TEST FAILED', err);
+        captureLog('OCR TEST FAILED ' + (err.stack || err.message));
+      } finally {
+        setTimeout(() => app.quit(), 500);
+      }
+    });
+  }
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  app.whenReady().then(() => {
+    loadConfig();
+    createWindow();
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    });
+  });
+}
+
+app.on('window-all-closed', () => {
+  app.quit();
+});

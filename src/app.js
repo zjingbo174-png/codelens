@@ -1,0 +1,1834 @@
+/* 码镜 CodeLens · 主界面逻辑 */
+(function () {
+  'use strict';
+
+  const AI = window.CodeLensAI;
+  const A = window.CodeLensAnalyze;
+  const L = window.CodeLensLang;
+  const MD = window.CodeLensMarkdown;
+
+  const $ = (sel, root) => (root || document).querySelector(sel);
+  const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+  const esc = (s) =>
+    String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  const LS = {
+    doc: 'codelens.doc.v1',
+    theme: 'codelens.theme.v1',
+    level: 'codelens.level.v1',
+  };
+
+  const SAMPLES = [
+    {
+      name: 'Python · 冒泡排序',
+      lang: 'python',
+      code: `# 冒泡排序：每一轮把当前最大的元素“冒”到末尾
+def bubble_sort(nums):
+    n = len(nums)
+    for i in range(n - 1):
+        swapped = False
+        for j in range(0, n - 1 - i):
+            if nums[j] > nums[j + 1]:
+                nums[j], nums[j + 1] = nums[j + 1], nums[j]
+                swapped = True
+        if not swapped:
+            break
+    return nums
+
+
+if __name__ == "__main__":
+    data = [5, 2, 9, 1, 3]
+    print(bubble_sort(data))
+`,
+    },
+    {
+      name: 'JavaScript · 两数之和',
+      lang: 'javascript',
+      code: `// 用哈希表把“查找另一个数”从 O(n) 降到 O(1)
+function twoSum(nums, target) {
+  const seen = new Map();
+  for (let i = 0; i < nums.length; i++) {
+    const need = target - nums[i];
+    if (seen.has(need)) {
+      return [seen.get(need), i];
+    }
+    seen.set(nums[i], i);
+  }
+  return [];
+}
+
+const nums = [2, 7, 11, 15];
+const answer = twoSum(nums, 9);
+console.log("结果:", answer);
+`,
+    },
+    {
+      name: 'Java · 二分查找',
+      lang: 'java',
+      code: `import java.util.Arrays;
+
+public class BinarySearch {
+    // 在有序数组中查找目标值，返回下标，找不到返回 -1
+    static int search(int[] arr, int target) {
+        int left = 0;
+        int right = arr.length - 1;
+        while (left <= right) {
+            int mid = left + (right - left) / 2;
+            if (arr[mid] == target) {
+                return mid;
+            } else if (arr[mid] < target) {
+                left = mid + 1;
+            } else {
+                right = mid - 1;
+            }
+        }
+        return -1;
+    }
+
+    public static void main(String[] args) {
+        int[] arr = {1, 3, 5, 7, 9};
+        System.out.println(search(arr, 7));
+    }
+}
+`,
+    },
+  ];
+
+  const state = {
+    code: '',
+    lang: 'auto',
+    analysis: null,
+    analysisStale: false,
+    codeHash: '',
+    srcMode: 'edit',
+    srcTab: 'paste',
+    activeTab: 'overview',
+    level: 'reader',
+    config: { hasKey: false, apiBase: '', model: '', keyHint: '', keySource: '' },
+    explain: { target: 'overall', content: '', status: 'idle', requestId: null, ai: false, cache: new Map(), seq: 0 },
+    trace: { target: 'overall', data: null, index: 0, playing: false, timer: null, speed: 1, status: 'idle', cache: new Map(), hint: '' },
+    selectedModuleId: null,
+    busy: false,
+    runId: 0,
+    ocr: { text: '', busy: false, warm: false },
+    sampleIndex: 0,
+    ready: false,
+    aiBusy: false,
+  };
+
+  let editorTimer = null;
+  let detectTimer = null;
+  let saveTimer = null;
+  let levelTimer = null;
+  let explainPaintTimer = null;
+
+  const dom = {};
+
+  function cacheDom() {
+    [
+      'workspace', 'langPill', 'langDot', 'langLabel', 'langConf', 'langSelect', 'levelPicker',
+      'btnTheme', 'btnSettings', 'btnSample', 'btnEdit', 'btnClear', 'srcTabs', 'fnStrip',
+      'editorView', 'imageView', 'codeView', 'codeScroll', 'codeLines', 'codeInput',
+      'editorGutter', 'editorHighlight', 'btnAnalyze', 'footMeta',
+      'dropZone', 'fileInput', 'btnPickImage', 'btnPasteImage', 'ocrResult', 'ocrText',
+      'ocrBadge', 'btnOcrCancel', 'btnOcrFix', 'btnOcrUse', 'ocrLoading',
+      'overviewEmpty', 'overviewContent', 'ovLang', 'ovMeta', 'ovAiBadge', 'ovSummary',
+      'ovConcepts', 'btnExplainAll', 'btnDebugAll', 'ovStructCount', 'structure', 'moduleDetail',
+      'explainTarget', 'btnRegenExplain', 'btnExport', 'btnDebug', 'explainMeta',
+      'explainContent', 'explainEmpty', 'btnExplainStart',
+      'debugEmpty', 'debugContent', 'debugLoading', 'debugLoadingText', 'debugHint', 'btnTrace',
+      'dbgTitle', 'dbgInput', 'dbgLocalBadge', 'dbgPrev', 'dbgPlay', 'dbgPlayIcon', 'dbgNext',
+      'dbgProgress', 'dbgProgressText', 'dbgSpeed', 'dbgStepLine', 'dbgStepTitle', 'dbgStepDetail',
+      'dbgStepCode', 'dbgVars', 'dbgOutput', 'dbgTimeline', 'dbgResult', 'debugDot',
+      'settingsModal', 'btnSettingsClose', 'btnSettingsCancel', 'btnSettingsSave',
+      'setBase', 'setModel', 'setKey', 'keyState', 'keyHint', 'btnTestKey', 'btnClearKey',
+      'testResult', 'aboutVersion', 'linkGithub', 'toasts', 'splitter', 'aiChip', 'aiChipText',
+      'rightTabs',
+    ].forEach((id) => { dom[id] = document.getElementById(id); });
+  }
+
+  // -------------------------------------------------------------------------
+  // 基础工具
+  // -------------------------------------------------------------------------
+  function hash(str) {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return (h >>> 0).toString(36);
+  }
+
+  function toast(message, type, ms) {
+    const t = document.createElement('div');
+    t.className = `toast ${type || 'info'}`;
+    t.innerHTML = `<span class="ic">${type === 'err' ? '!' : type === 'ok' ? '✓' : type === 'warn' ? '!' : 'i'}</span><span>${esc(message)}</span>`;
+    dom.toasts.appendChild(t);
+    setTimeout(() => {
+      t.classList.add('out');
+      setTimeout(() => t.remove(), 240);
+    }, ms || 3200);
+  }
+
+  function cleanErr(err) {
+    let msg = String((err && err.message) || err || '未知错误');
+    msg = msg.replace(/^Error invoking remote method '[^']+':\s*/i, '').replace(/^Error:\s*/i, '');
+    if (err && err.code === 'NO_KEY') return '还没有配置 API Key，请先在设置里填入。';
+    return msg;
+  }
+
+  function levelMeta(id) {
+    return AI.LEVELS[id] || AI.LEVELS.reader;
+  }
+
+  function currentLangMeta() {
+    if (state.analysis) return L.langMeta(state.analysis.language);
+    const d = state.code.trim() ? L.detect(state.code) : { id: 'plaintext' };
+    return L.langMeta(state.lang !== 'auto' ? state.lang : d.id);
+  }
+
+  function moduleLabel(m) {
+    if (!m) return '';
+    if (m.kind === 'class') return `类 ${m.name}`;
+    if (m.kind === 'method') return `${m.owner || ''}.${m.name}`;
+    if (m.kind === 'block') return '整体代码';
+    return m.name;
+  }
+
+  function applyTheme(theme) {
+    document.documentElement.setAttribute('data-theme', theme === 'light' ? 'light' : 'dark');
+    localStorage.setItem(LS.theme, theme === 'light' ? 'light' : 'dark');
+  }
+
+  function normalizeCode(code) {
+    return String(code || '').replace(/\r\n?/g, '\n').replace(/\t/g, '    ');
+  }
+
+  function friendlyTime() {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+
+  // -------------------------------------------------------------------------
+  // 编辑器与代码视图
+  // -------------------------------------------------------------------------
+  function highlightCode(code, langId) {
+    const meta = L.langMeta(langId);
+    if (!window.hljs) return esc(code);
+    try {
+      if (meta.hljs === 'plaintext' || !meta.hljs) return esc(code);
+      return window.hljs.highlight(code, { language: meta.hljs, ignoreIllegals: true }).value;
+    } catch {
+      return esc(code);
+    }
+  }
+
+  function splitHighlighted(html) {
+    const lines = [];
+    const stack = [];
+    let cur = '';
+    let i = 0;
+    while (i < html.length) {
+      const ch = html[i];
+      if (ch === '<') {
+        const end = html.indexOf('>', i);
+        if (end < 0) { cur += esc(html.slice(i)); break; }
+        const tag = html.slice(i, end + 1);
+        if (/^<\//.test(tag)) {
+          stack.pop();
+        } else if (!/\/>$/.test(tag)) {
+          const m = tag.match(/^<([a-zA-Z0-9-]+)/);
+          if (m) stack.push({ tag, name: m[1] });
+        }
+        cur += tag;
+        i = end + 1;
+        continue;
+      }
+      if (ch === '\n') {
+        cur += stack.slice().reverse().map((s) => `</${s.name}>`).join('');
+        lines.push(cur);
+        cur = stack.map((s) => s.tag).join('');
+        i++;
+        continue;
+      }
+      cur += ch;
+      i++;
+    }
+    lines.push(cur);
+    return lines;
+  }
+
+  function updateEditorNow() {
+    const value = dom.codeInput.value;
+    state.code = value;
+    const lineCount = value.split('\n').length;
+    const numbers = [];
+    for (let i = 1; i <= lineCount; i++) numbers.push(i);
+    dom.editorGutter.textContent = numbers.join('\n');
+
+    const langId = state.lang === 'auto' ? L.detect(value).id : state.lang;
+    const highlighted = value.length > 250000 ? esc(value) : highlightCode(value, langId);
+    dom.editorHighlight.innerHTML = highlighted + '\n';
+    syncEditorScroll();
+  }
+
+  function scheduleEditorUpdate() {
+    clearTimeout(editorTimer);
+    editorTimer = setTimeout(updateEditorNow, 50);
+  }
+
+  function syncEditorScroll() {
+    dom.editorHighlight.scrollTop = dom.codeInput.scrollTop;
+    dom.editorHighlight.scrollLeft = dom.codeInput.scrollLeft;
+    dom.editorGutter.scrollTop = dom.codeInput.scrollTop;
+  }
+
+  function renderCodeView() {
+    if (!state.code.trim()) {
+      dom.codeLines.innerHTML = '<div class="loading-block">还没有代码</div>';
+      return;
+    }
+    const langId = state.analysis ? state.analysis.language : (state.lang === 'auto' ? L.detect(state.code).id : state.lang);
+    const highlighted = state.code.length > 250000 ? esc(state.code) : highlightCode(state.code, langId);
+    const lines = splitHighlighted(highlighted);
+    const startLines = new Map();
+    if (state.analysis) {
+      for (const m of state.analysis.modules) {
+        if (!startLines.has(m.startLine)) startLines.set(m.startLine, m);
+      }
+    }
+    const selected = selectedModule();
+    const html = lines.map((lineHtml, idx) => {
+      const lineNo = idx + 1;
+      const mod = startLines.get(lineNo);
+      const classes = ['code-line'];
+      if (mod) classes.push('fn-start', 'module-start');
+      if (selected && lineNo >= selected.startLine && lineNo <= selected.endLine) classes.push('in-module');
+      if (state.trace.data && state.trace.data.steps[state.trace.index] && state.trace.data.steps[state.trace.index].line === lineNo) {
+        classes.push('debug-current');
+      }
+      if (state.analysis) classes.push('clickable');
+      return `<div class="${classes.join(' ')}" data-line="${lineNo}"><span class="line-no">${lineNo}</span><span class="line-code">${lineHtml || ' '}</span></div>`;
+    });
+    dom.codeLines.innerHTML = html.join('');
+  }
+
+  function renderCodeSelection() {
+    if (!dom.codeLines) return;
+    const selected = selectedModule();
+    $$('.code-line', dom.codeLines).forEach((el) => {
+      const ln = Number(el.dataset.line);
+      el.classList.toggle('in-module', !!(selected && ln >= selected.startLine && ln <= selected.endLine));
+    });
+  }
+
+  function scrollCodeToLine(lineNo, smooth) {
+    const el = dom.codeLines.querySelector(`.code-line[data-line="${lineNo}"]`);
+    if (el) el.scrollIntoView({ block: 'center', behavior: smooth === false ? 'auto' : 'smooth' });
+  }
+
+  function showCodeView() {
+    state.srcMode = 'view';
+    switchSourceTab('paste');
+    dom.editorView.hidden = true;
+    dom.imageView.hidden = true;
+    dom.codeView.hidden = false;
+    dom.btnEdit.hidden = false;
+    dom.fnStrip.hidden = !state.analysis;
+    dom.btnAnalyze.innerHTML = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m13 2-3 7h6l-3 13"/></svg> 重新解析 <kbd>Ctrl ↵</kbd>';
+    renderCodeView();
+    renderFnStrip();
+    renderFootMeta();
+  }
+
+  function showEditor(focus) {
+    if (!state.code && dom.codeInput.value) state.code = dom.codeInput.value;
+    state.srcMode = 'edit';
+    switchSourceTab('paste');
+    dom.editorView.hidden = false;
+    dom.imageView.hidden = true;
+    dom.codeView.hidden = true;
+    dom.btnEdit.hidden = true;
+    dom.fnStrip.hidden = true;
+    dom.codeInput.value = state.code || dom.codeInput.value || '';
+    dom.codeInput.setSelectionRange(0, 0);
+    updateEditorNow();
+    dom.btnAnalyze.innerHTML = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m13 2-3 7h6l-3 13"/></svg> 解析并讲解 <kbd>Ctrl ↵</kbd>';
+    renderFootMeta();
+    if (focus) {
+      dom.codeInput.focus();
+      dom.codeInput.setSelectionRange(0, 0);
+    }
+  }
+
+  function switchSourceTab(tab) {
+    state.srcTab = tab;
+    $$('.src-tab').forEach((b) => b.classList.toggle('active', b.dataset.srctab === tab));
+    if (tab === 'image') {
+      state.srcMode = 'image';
+      dom.editorView.hidden = true;
+      dom.codeView.hidden = true;
+      dom.imageView.hidden = false;
+      dom.btnEdit.hidden = !state.analysis;
+      dom.fnStrip.hidden = true;
+      if (!state.ocr.warm) {
+        state.ocr.warm = true;
+        if (window.api && window.api.warmOcr) window.api.warmOcr().catch(() => {});
+      }
+    } else if (state.srcMode === 'image') {
+      state.srcMode = state.analysis ? 'view' : 'edit';
+      dom.imageView.hidden = true;
+      if (state.srcMode === 'view') {
+        dom.codeView.hidden = false;
+        dom.editorView.hidden = true;
+        dom.btnEdit.hidden = false;
+        dom.fnStrip.hidden = !state.analysis;
+        renderCodeView();
+      } else {
+        dom.editorView.hidden = false;
+        dom.codeView.hidden = true;
+        dom.btnEdit.hidden = true;
+        dom.fnStrip.hidden = true;
+      }
+    }
+    renderFootMeta();
+  }
+
+  // -------------------------------------------------------------------------
+  // 语言
+  // -------------------------------------------------------------------------
+  function buildLangSelect() {
+    const options = ['<option value="auto">自动识别</option>'];
+    for (const l of L.LANGUAGES) options.push(`<option value="${l.id}">${esc(l.name)}</option>`);
+    dom.langSelect.innerHTML = options.join('');
+    dom.langSelect.value = state.lang;
+  }
+
+  function updateLangPill() {
+    let meta;
+    let conf = '';
+    if (!state.code.trim()) {
+      meta = { name: '等待代码', color: 'var(--faint)' };
+    } else if (state.lang !== 'auto') {
+      meta = L.langMeta(state.lang);
+      conf = '手动';
+    } else {
+      const d = L.detect(state.code);
+      meta = L.langMeta(d.id);
+      conf = d.confidence ? `${Math.round(d.confidence * 100)}%` : '';
+    }
+    dom.langLabel.textContent = meta.name;
+    dom.langConf.textContent = conf;
+    dom.langDot.style.background = meta.color || 'var(--faint)';
+    dom.langDot.style.boxShadow = `0 0 0 3px ${meta.color ? meta.color + '22' : 'rgba(148,163,184,.1)'}`;
+    dom.langSelect.value = state.lang;
+  }
+
+  // -------------------------------------------------------------------------
+  // 状态与底栏
+  // -------------------------------------------------------------------------
+  function selectedModule() {
+    if (!state.analysis || !state.selectedModuleId) return null;
+    return state.analysis.modules.find((m) => m.id === state.selectedModuleId) || null;
+  }
+
+  function setAnalyzeLoading(on) {
+    dom.btnAnalyze.classList.toggle('loading', on);
+    dom.btnAnalyze.disabled = on;
+  }
+
+  function setAiStatus(mode, label) {
+    dom.aiChip.classList.remove('online', 'busy');
+    if (mode === 'online') dom.aiChip.classList.add('online');
+    if (mode === 'busy') dom.aiChip.classList.add('busy');
+    dom.aiChipText.textContent = label || (mode === 'online' ? 'AI 已就绪' : mode === 'busy' ? 'AI 工作中…' : '本地模式');
+  }
+
+  function renderFootMeta() {
+    if (!dom.footMeta) return;
+    if (state.analysisStale) {
+      dom.footMeta.innerHTML = '<span class="foot-stats">代码已修改 · 重新解析后生效</span>';
+      return;
+    }
+    if (!state.analysis) {
+      dom.footMeta.innerHTML = '<span class="foot-hint">Ctrl + Enter 快速解析</span>';
+      return;
+    }
+    if (state.srcMode === 'view' && state.selectedModuleId) {
+      const m = selectedModule();
+      if (m) {
+        dom.footMeta.innerHTML = `<span class="foot-selected"><span class="fn">${m.kind === 'class' ? 'C' : 'ƒ'} ${esc(moduleLabel(m))}</span><span class="desc">${esc(m.purpose || '')}</span><button class="link-btn" data-act="foot-detail">详情</button></span>`;
+        return;
+      }
+    }
+    const fns = state.analysis.modules.filter((m) => m.kind === 'function' || m.kind === 'method').length;
+    const classes = state.analysis.modules.filter((m) => m.kind === 'class').length;
+    dom.footMeta.innerHTML = `<span class="foot-stats"><span><b>${state.analysis.metrics.totalLines}</b> 行</span><span><b>${fns}</b> 函数</span><span><b>${classes}</b> 类</span></span>`;
+  }
+
+  function renderFnStrip() {
+    if (!state.analysis) {
+      dom.fnStrip.hidden = true;
+      return;
+    }
+    const items = state.analysis.modules.filter((m) => m.kind !== 'class');
+    if (!items.length) {
+      dom.fnStrip.hidden = true;
+      return;
+    }
+    dom.fnStrip.hidden = false;
+    dom.fnStrip.innerHTML = items
+      .map((m) => `<button class="fn-chip ${m.id === state.selectedModuleId ? 'active' : ''}" data-id="${m.id}"><span>${m.kind === 'block' ? '{}' : 'ƒ'}</span>${esc(m.name)}<span class="k">L${m.startLine}</span></button>`)
+      .join('');
+  }
+
+  // -------------------------------------------------------------------------
+  // 概览
+  // -------------------------------------------------------------------------
+  function renderOverview() {
+    if (!state.analysis) {
+      dom.overviewEmpty.hidden = false;
+      dom.overviewContent.hidden = true;
+      return;
+    }
+    const a = state.analysis;
+    dom.overviewEmpty.hidden = true;
+    dom.overviewContent.hidden = false;
+    dom.ovLang.textContent = a.languageName;
+    dom.ovMeta.textContent = `${a.metrics.totalLines} 行 · ${a.metrics.functions} 个函数 · ${a.metrics.classes} 个类`;
+    dom.ovAiBadge.textContent = a.ai ? 'AI 已增强' : '本地分析';
+    dom.ovAiBadge.classList.toggle('on', !!a.ai);
+    dom.ovSummary.textContent = a.summary;
+    const concepts = Array.isArray(a.concepts) && a.concepts.length ? a.concepts : [];
+    dom.ovConcepts.innerHTML = concepts.map((c) => `<span class="concept">${esc(c)}</span>`).join('');
+    dom.ovConcepts.hidden = !concepts.length;
+    dom.ovStructCount.textContent = `${a.modules.length} 个结构单元`;
+    renderStructure();
+    renderModuleDetail();
+  }
+
+  function renderStructure() {
+    if (!state.analysis) return;
+    const mods = state.analysis.modules;
+    const classes = mods.filter((m) => m.kind === 'class');
+    const rendered = new Set();
+    const rows = [];
+
+    const itemHtml = (m, child) => {
+      const icon = m.kind === 'class' ? 'C' : m.kind === 'block' ? '{}' : 'ƒ';
+      const iconCls = m.kind === 'class' ? 'cls' : m.kind === 'block' ? 'block' : '';
+      const owner = m.kind === 'method' && m.owner ? `<span class="owner">${esc(m.owner)}</span>` : '';
+      return `<div class="struct-item ${child ? 'child' : ''} ${m.id === state.selectedModuleId ? 'active' : ''}" data-id="${m.id}">
+        <span class="struct-icon ${iconCls}">${icon}</span>
+        <span class="struct-main"><span class="struct-name">${esc(m.name)}${owner}</span><span class="struct-purpose">${esc(m.purpose || '')}</span></span>
+        <span class="struct-lines">L${m.startLine}-${m.endLine}</span>
+      </div>`;
+    };
+
+    for (const cls of classes) {
+      rendered.add(cls.id);
+      rows.push(itemHtml(cls, false));
+      const methods = mods.filter((m) => m.kind === 'method' && m.owner === cls.name).sort((a, b) => a.startLine - b.startLine);
+      for (const m of methods) {
+        rendered.add(m.id);
+        rows.push(itemHtml(m, true));
+      }
+    }
+    const rest = mods.filter((m) => !rendered.has(m.id)).sort((a, b) => a.startLine - b.startLine);
+    for (const m of rest) rows.push(itemHtml(m, m.kind === 'method' && m.owner));
+    dom.structure.innerHTML = rows.join('') || '<div class="empty-hint">没有识别到函数或类</div>';
+  }
+
+  function varDescription(v) {
+    if (v.desc) return esc(v.desc);
+    if (v.expr) {
+      if (v.expr.startsWith('循环变量：')) return `循环变量，遍历 <code>${esc(v.expr.slice(5))}</code>`;
+      return `保存 <code>${esc(v.expr)}</code> 的结果`;
+    }
+    return '<span class="muted">用于保存中间结果</span>';
+  }
+
+  function renderModuleDetail() {
+    const m = selectedModule();
+    if (!m) {
+      dom.moduleDetail.innerHTML = '';
+      return;
+    }
+    const aiTag = m.ai ? '<span class="call-kind user">AI 解析</span>' : '';
+    const params = m.params.length
+      ? m.params.map((p) => `<div class="param-row"><div class="param-name">${esc(p.name)}${p.type ? `<span class="param-type">${esc(p.type)}</span>` : ''}</div><div class="param-desc">${p.desc ? esc(p.desc) : '<span class="muted">本地分析暂未推断出用途</span>'}</div></div>`).join('')
+      : '<div class="empty-hint">这个单元没有参数</div>';
+    const vars = m.variables.length
+      ? m.variables.map((v) => `<div class="param-row"><div class="param-name">${esc(v.name)}${v.line ? `<span class="var-line">L${v.line}</span>` : ''}</div><div class="param-desc">${varDescription(v)}</div></div>`).join('')
+      : '<div class="empty-hint">函数内部没有识别到局部变量</div>';
+    const calls = m.calls.length
+      ? m.calls.map((c) => {
+        const kindName = c.kind === 'builtin' ? '内置' : c.kind === 'library' ? '库函数' : c.kind === 'user' ? '项目内' : '未识别';
+        const ps = c.params && c.params.length ? `<ul class="call-params">${c.params.map((p) => `<li><b>${esc(p.name)}</b>：${esc(p.desc || '')}</li>`).join('')}</ul>` : '';
+        return `<div class="call-item"><div class="call-top"><span class="call-name">${esc(c.raw || c.name)}</span><span class="call-kind ${esc(c.kind)}">${kindName}</span>${c.returns ? `<span class="var-line">→ ${esc(c.returns)}</span>` : ''}</div><div class="call-desc">${c.desc ? esc(c.desc) : '本地词典暂未收录，配置 AI 后会补充功能说明。'}</div>${ps}</div>`;
+      }).join('')
+      : '<div class="empty-hint">没有识别到函数调用</div>';
+    const flow = m.flow && m.flow.length
+      ? `<div class="detail-section"><h4>执行流程</h4><ol class="flow-list">${m.flow.map((s) => `<li>${esc(s)}</li>`).join('')}</ol></div>`
+      : '';
+
+    dom.moduleDetail.innerHTML = `<div class="detail-card" id="detailCard">
+      <div class="detail-head">
+        <span class="struct-icon ${m.kind === 'class' ? 'cls' : ''}">${m.kind === 'class' ? 'C' : 'ƒ'}</span>
+        <div><span class="detail-title">${esc(m.name)}</span> ${aiTag}<div class="detail-sub">${m.kind === 'class' ? '类' : m.kind === 'method' ? '方法' : '函数'} · 第 ${m.startLine}-${m.endLine} 行${m.owner ? ' · ' + esc(m.owner) : ''}</div></div>
+        <div class="detail-actions">
+          <button class="btn sm ghost" data-act="locate">定位</button>
+          <button class="btn sm accent" data-act="explain-mod">讲解</button>
+          <button class="btn sm" data-act="debug-mod">调试</button>
+        </div>
+      </div>
+      <div class="detail-purpose"><strong>主要功能：</strong>${esc(m.purpose || '')}</div>
+      <div class="detail-section"><h4>参数 · ${m.params.length}</h4>${params}</div>
+      <div class="detail-section"><h4>内部变量 · ${m.variables.length}</h4>${vars}</div>
+      <div class="detail-section"><h4>调用的底层函数 · ${m.calls.length}</h4>${calls}</div>
+      ${m.returns ? `<div class="detail-section"><h4>返回值</h4><div class="param-desc">${esc(m.returns)}</div></div>` : ''}
+      ${flow}
+    </div>`;
+  }
+
+  function selectModule(id, opts) {
+    const options = opts || {};
+    state.selectedModuleId = id || null;
+    renderStructure();
+    renderCodeSelection();
+    renderFnStrip();
+    renderFootMeta();
+    renderModuleDetail();
+    if (id) {
+      const m = selectedModule();
+      if (options.scroll && m) {
+        if (state.srcMode === 'view') scrollCodeToLine(m.startLine);
+      }
+      if (options.openDetail) {
+        setTab('overview');
+        setTimeout(() => {
+          const card = document.getElementById('detailCard');
+          if (card) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }, 60);
+      }
+    }
+    if (state.explain.content && options.resetExplain) {
+      state.explain.content = '';
+      renderExplain();
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 讲解
+  // -------------------------------------------------------------------------
+  function renderExplainTargets() {
+    if (!state.analysis) {
+      dom.explainTarget.innerHTML = '<option value="overall">整体代码</option>';
+      return;
+    }
+    const mods = state.analysis.modules;
+    const options = ['<option value="overall">整体代码</option>'];
+    for (const m of mods) {
+      const label = m.kind === 'class' ? `类 ${m.name}` : m.owner ? `${m.owner}.${m.name}` : m.name;
+      options.push(`<option value="${m.id}">${esc(label)} · 第 ${m.startLine}-${m.endLine} 行</option>`);
+    }
+    dom.explainTarget.innerHTML = options.join('');
+    if (state.explain.target !== 'overall' && !mods.some((m) => m.id === state.explain.target)) {
+      state.explain.target = 'overall';
+    }
+    dom.explainTarget.value = state.explain.target;
+  }
+
+  function explainCacheKey(target) {
+    return `${state.codeHash}|${target}|${state.level}`;
+  }
+
+  function renderExplain() {
+    if (!state.analysis) {
+      dom.explainEmpty.hidden = false;
+      dom.explainContent.hidden = true;
+      dom.explainEmpty.querySelector('h2').textContent = '还没有解析代码';
+      dom.explainEmpty.querySelector('p').textContent = '先在左侧粘贴代码或上传截图，点击「解析并讲解」。';
+      dom.btnExplainStart.textContent = '去解析代码';
+      renderExplainMeta();
+      return;
+    }
+    const has = !!String(state.explain.content || '').trim();
+    dom.explainEmpty.hidden = has || state.explain.status === 'streaming';
+    dom.explainContent.hidden = !has && state.explain.status !== 'streaming';
+    dom.explainEmpty.querySelector('h2').textContent = '还没有讲解内容';
+    dom.explainEmpty.querySelector('p').textContent = '选择讲解范围与受众等级，让 AI 用你能听懂的方式讲一遍。';
+    dom.btnExplainStart.textContent = '生成讲解';
+    if (has || state.explain.status === 'streaming') {
+      MD.renderInto(dom.explainContent, state.explain.content || (state.explain.status === 'streaming' ? '正在组织讲解…' : ''));
+    } else {
+      dom.explainContent.innerHTML = '';
+    }
+    renderExplainMeta();
+  }
+
+  function renderExplainMeta() {
+    if (!state.analysis) {
+      dom.explainMeta.innerHTML = '';
+      return;
+    }
+    const target = state.explain.target === 'overall' ? '整体代码' : moduleLabel(state.analysis.modules.find((m) => m.id === state.explain.target));
+    const level = levelMeta(state.level);
+    const aiLabel = state.config.hasKey ? (state.explain.ai ? 'AI 生成' : '待生成') : '本地解析';
+    const streaming = state.explain.status === 'streaming' ? '<span class="streaming">正在生成</span>' : '';
+    dom.explainMeta.innerHTML = `<span class="pill level">${level.icon} ${level.name}</span><span class="pill">${esc(target)}</span><span class="pill">${aiLabel}</span>${streaming}`;
+  }
+
+  async function generateExplain(target, opts) {
+    const options = opts || {};
+    if (!state.analysis) {
+      toast('请先解析代码', 'warn');
+      return;
+    }
+    state.explain.seq = (state.explain.seq || 0) + 1;
+    const seq = state.explain.seq;
+    if (state.explain.status === 'streaming') {
+      if (state.explain.requestId) AI.abort(state.explain.requestId);
+      state.explain.status = 'idle';
+      state.explain.requestId = null;
+    }
+    const t = target || state.explain.target || 'overall';
+    state.explain.target = state.analysis.modules.some((m) => m.id === t) ? t : 'overall';
+    renderExplainTargets();
+    const key = explainCacheKey(state.explain.target);
+    if (!options.force && state.explain.cache.has(key)) {
+      const hit = state.explain.cache.get(key);
+      state.explain.content = hit.content;
+      state.explain.ai = hit.ai;
+      state.explain.status = 'idle';
+      setTab('explain');
+      renderExplain();
+      return;
+    }
+
+    setTab('explain');
+    if (!state.config.hasKey) {
+      state.explain.content = AI.buildLocalExplain(state.analysis, state.explain.target, state.level);
+      state.explain.ai = false;
+      state.explain.status = 'idle';
+      state.explain.cache.set(key, { content: state.explain.content, ai: false });
+      renderExplain();
+      return;
+    }
+
+    state.explain.content = '';
+    state.explain.ai = true;
+    state.explain.status = 'streaming';
+    state.explain.requestId = null;
+    renderExplain();
+    setAiStatus('busy', 'AI 讲解中…');
+
+    let acc = '';
+    let last = 0;
+    const paint = () => {
+      if (explainPaintTimer) return;
+      explainPaintTimer = setTimeout(() => {
+        explainPaintTimer = null;
+        if (state.explain.seq !== seq) return;
+        state.explain.content = acc;
+        if (state.explain.status === 'streaming') MD.renderInto(dom.explainContent, acc);
+      }, 110);
+    };
+
+    try {
+      const full = await AI.explainCode({
+        analysis: state.analysis,
+        target: state.explain.target,
+        level: state.level,
+        code: state.code,
+        onStart: (id) => { state.explain.requestId = id; },
+        onDelta: (delta) => {
+          acc += delta;
+          const now = Date.now();
+          if (now - last > 90) { last = now; paint(); }
+        },
+      });
+      if (state.explain.seq !== seq) return;
+      if (explainPaintTimer) { clearTimeout(explainPaintTimer); explainPaintTimer = null; }
+      state.explain.content = String(full || acc).trim();
+      state.explain.ai = true;
+      state.explain.status = 'idle';
+      state.explain.requestId = null;
+      state.explain.cache.set(key, { content: state.explain.content, ai: true });
+      renderExplain();
+    } catch (err) {
+      if (explainPaintTimer) { clearTimeout(explainPaintTimer); explainPaintTimer = null; }
+      if (err && (err.code === 'ABORTED' || /已取消/.test(err.message))) {
+        if (state.explain.seq === seq) {
+          state.explain.status = 'idle';
+          state.explain.requestId = null;
+        }
+        return;
+      }
+      if (state.explain.seq !== seq) return;
+      const msg = cleanErr(err);
+      toast('AI 讲解失败：' + msg, 'err', 5200);
+      const partial = String(acc || state.explain.content || '').trim();
+      if (partial) {
+        state.explain.content = partial + `\n\n> ⚠️ 生成中断：${msg}`;
+        state.explain.ai = true;
+      } else {
+        state.explain.content = AI.buildLocalExplain(state.analysis, state.explain.target, state.level);
+        state.explain.ai = false;
+        toast('已切换到本地结构讲解', 'info');
+      }
+      state.explain.status = 'idle';
+      state.explain.requestId = null;
+      renderExplain();
+    } finally {
+      if (state.explain.seq === seq) setAiStatus(state.config.hasKey ? 'online' : 'offline');
+      if (state.aiBusy && state.explain.seq === seq) setAiStatus('busy', 'AI 解析中…');
+    }
+  }
+
+  function scheduleLevelRegenerate() {
+    clearTimeout(levelTimer);
+    levelTimer = setTimeout(() => {
+      if (state.analysis && state.activeTab === 'explain' && state.explain.content) {
+        generateExplain(state.explain.target, { force: true });
+      }
+    }, 500);
+  }
+
+  // -------------------------------------------------------------------------
+  // 调试
+  // -------------------------------------------------------------------------
+  function traceCacheKey(target, hint) {
+    return `${state.codeHash}|${target}|${hint || ''}`;
+  }
+
+  function setDebugLoading(on, text) {
+    state.trace.status = on ? 'loading' : 'idle';
+    dom.debugLoading.hidden = !on;
+    if (text) dom.debugLoadingText.textContent = text;
+    if (on) {
+      dom.debugEmpty.hidden = true;
+      dom.debugContent.hidden = true;
+    }
+  }
+
+  function renderDebug() {
+    if (state.trace.status === 'loading') {
+      setDebugLoading(true);
+      return;
+    }
+    const data = state.trace.data;
+    if (!data) {
+      dom.debugEmpty.hidden = false;
+      dom.debugContent.hidden = true;
+      dom.debugLoading.hidden = true;
+      return;
+    }
+    dom.debugEmpty.hidden = true;
+    dom.debugLoading.hidden = true;
+    dom.debugContent.hidden = false;
+    dom.dbgTitle.textContent = data.title || '调试演示';
+    dom.dbgInput.textContent = [data.input ? '输入：' + data.input : '', data.expect ? '预期：' + data.expect : ''].filter(Boolean).join('  ·  ');
+    dom.dbgLocalBadge.hidden = !data.local;
+    const steps = data.steps || [];
+    const step = steps[state.trace.index] || steps[0];
+    if (!step) return;
+    dom.dbgStepLine.textContent = `第 ${step.line} 行`;
+    dom.dbgStepTitle.textContent = step.title || '';
+    dom.dbgStepDetail.textContent = step.detail || '';
+    dom.dbgStepCode.textContent = (state.analysis && state.analysis.lines[step.line - 1]) || '';
+    dom.dbgVars.innerHTML = step.vars && step.vars.length
+      ? step.vars.map((v) => `<div class="var-row"><span class="var-key">${esc(v.name)}</span><span class="var-val">${esc(v.value)}</span></div>`).join('')
+      : '<div class="var-empty">这一步还没有变量</div>';
+
+    const outputs = [];
+    for (let i = 0; i <= state.trace.index && i < steps.length; i++) {
+      if (steps[i].output) outputs.push(steps[i].output);
+    }
+    dom.dbgOutput.textContent = outputs.length ? outputs.join('\n') : '（暂无输出）';
+
+    dom.dbgProgress.style.width = `${steps.length <= 1 ? 100 : (state.trace.index / (steps.length - 1)) * 100}%`;
+    dom.dbgProgressText.textContent = `${state.trace.index + 1} / ${steps.length}`;
+
+    dom.dbgTimeline.innerHTML = steps
+      .map((s, i) => `<button class="tl-chip ${i === state.trace.index ? 'active' : i < state.trace.index ? 'past' : ''}" data-step="${i}" title="${esc(s.detail || '')}">${i + 1} · L${s.line}</button>`)
+      .join('');
+
+    if (state.trace.index >= steps.length - 1) {
+      dom.dbgResult.hidden = false;
+      dom.dbgResult.innerHTML = `<b>演示结束：</b>${esc(data.summary || '')}${data.expect ? `<br><span class="var-line">预期结果：${esc(data.expect)}</span>` : ''}`;
+    } else {
+      dom.dbgResult.hidden = true;
+    }
+
+    renderDebugHighlight(step.line);
+    renderPlayIcon();
+  }
+
+  function renderDebugHighlight(line) {
+    $$('.code-line', dom.codeLines).forEach((el) => el.classList.remove('debug-current'));
+    const el = dom.codeLines.querySelector(`.code-line[data-line="${line}"]`);
+    if (el) {
+      el.classList.add('debug-current');
+      el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+  }
+
+  function renderPlayIcon() {
+    dom.dbgPlayIcon.innerHTML = state.trace.playing
+      ? '<path d="M7 5h4v14H7zM13 5h4v14h-4z"/>'
+      : '<path d="M8 5v14l11-7z"/>';
+  }
+
+  function pauseDebug() {
+    state.trace.playing = false;
+    clearTimeout(state.trace.timer);
+    state.trace.timer = null;
+    renderPlayIcon();
+  }
+
+  function scheduleDebugTick() {
+    clearTimeout(state.trace.timer);
+    if (!state.trace.playing) return;
+    const delay = 1900 / (Number(state.trace.speed) || 1);
+    state.trace.timer = setTimeout(() => {
+      const data = state.trace.data;
+      if (!data) { pauseDebug(); return; }
+      if (state.trace.index < data.steps.length - 1) {
+        state.trace.index++;
+        renderDebug();
+        scheduleDebugTick();
+      } else {
+        pauseDebug();
+      }
+    }, delay);
+  }
+
+  function toggleDebugPlay() {
+    if (!state.trace.data) return;
+    if (state.trace.playing) {
+      pauseDebug();
+      return;
+    }
+    if (state.trace.index >= state.trace.data.steps.length - 1) {
+      state.trace.index = 0;
+      renderDebug();
+    }
+    state.trace.playing = true;
+    renderPlayIcon();
+    scheduleDebugTick();
+  }
+
+  function setDebugIndex(i, fromUser) {
+    if (!state.trace.data) return;
+    const max = state.trace.data.steps.length - 1;
+    state.trace.index = Math.max(0, Math.min(max, i));
+    if (fromUser) pauseDebug();
+    renderDebug();
+  }
+
+  async function generateTrace(hint) {
+    if (!state.analysis) {
+      toast('请先解析代码', 'warn');
+      return;
+    }
+    if (state.srcMode !== 'view') showCodeView();
+    setTab('debug');
+    const target = state.explain.target && state.explain.target !== 'overall' && state.analysis.modules.some((m) => m.id === state.explain.target)
+      ? state.explain.target
+      : state.selectedModuleId || 'overall';
+    state.trace.target = target;
+    state.trace.hint = String(hint || '').trim();
+
+    const key = traceCacheKey(target, state.trace.hint);
+    if (state.trace.cache.has(key)) {
+      state.trace.data = state.trace.cache.get(key);
+      state.trace.index = 0;
+      renderDebug();
+      return;
+    }
+
+    if (!state.config.hasKey) {
+      state.trace.data = AI.buildLocalTrace(state.analysis, target);
+      state.trace.cache.set(key, state.trace.data);
+      state.trace.index = 0;
+      pauseDebug();
+      renderDebug();
+      toast('本地模式：这是逐行结构演示，配置 AI 后可生成带真实数值的调试轨迹', 'info', 4500);
+      return;
+    }
+
+    pauseDebug();
+    setDebugLoading(true, '正在设计执行样例并生成调试轨迹…');
+    setAiStatus('busy', 'AI 调试中…');
+    try {
+      const data = await AI.traceCode({ analysis: state.analysis, target, hint: state.trace.hint, code: state.code });
+      state.trace.data = data;
+      state.trace.cache.set(key, data);
+      state.trace.index = 0;
+      state.trace.status = 'idle';
+      renderDebug();
+      toast('调试轨迹已生成，按空格或 ▶ 开始播放', 'ok');
+    } catch (err) {
+      toast('AI 调试生成失败：' + cleanErr(err), 'err', 5200);
+      state.trace.data = AI.buildLocalTrace(state.analysis, target);
+      state.trace.cache.set(key, state.trace.data);
+      state.trace.index = 0;
+      state.trace.status = 'idle';
+      renderDebug();
+    } finally {
+      setDebugLoading(false);
+      setAiStatus(state.config.hasKey ? 'online' : 'offline');
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 分析
+  // -------------------------------------------------------------------------
+  async function runAnalyze(opts) {
+    const options = opts || {};
+    const code = normalizeCode(state.code || dom.codeInput.value);
+    if (!code.trim()) {
+      toast('请先粘贴代码或上传一张代码截图', 'warn');
+      return;
+    }
+    if (state.busy) return;
+    const runId = ++state.runId;
+    state.busy = true;
+    setAnalyzeLoading(true);
+    if (state.explain.requestId) AI.abort(state.explain.requestId);
+    pauseDebug();
+    setTab('overview');
+
+    state.code = code;
+    dom.codeInput.value = code;
+    const analysis = A.analyze(code, state.lang);
+    state.analysis = analysis;
+    state.analysisStale = false;
+    state.codeHash = hash(code);
+    state.explain = { target: 'overall', content: '', status: 'idle', requestId: null, ai: false, cache: new Map(), seq: 0 };
+    state.trace = { target: 'overall', data: null, index: 0, playing: false, timer: null, speed: state.trace.speed || 1, status: 'idle', cache: new Map(), hint: '' };
+    const first = analysis.modules.find((m) => m.kind !== 'class') || analysis.modules[0];
+    state.selectedModuleId = first ? first.id : null;
+    state.explain.target = 'overall';
+
+    updateLangPill();
+    updateEditorNow();
+    showCodeView();
+    renderAll();
+    saveDoc();
+    setAnalyzeLoading(false);
+    state.busy = false;
+
+    if (!options.silent) {
+      toast(`已识别为 ${analysis.languageName}，拆出 ${analysis.modules.length} 个结构单元`, 'ok');
+    }
+
+    if (state.config.hasKey && options.ai !== false) {
+      await enrichWithAI(runId);
+      if (runId !== state.runId) return;
+    }
+
+    if (options.explain !== false) {
+      await generateExplain('overall', { force: true, runId });
+    } else {
+      renderExplain();
+    }
+  }
+
+  async function enrichWithAI(runId) {
+    if (!state.analysis || !state.config.hasKey) return;
+    state.aiBusy = true;
+    setAiStatus('busy', 'AI 解析结构…');
+    try {
+      const ai = await AI.analyzeCode(state.analysis, state.code);
+      if (runId !== state.runId) return;
+      A.mergeAI(state.analysis, ai);
+      state.selectedModuleId = state.selectedModuleId || (state.analysis.modules[0] && state.analysis.modules[0].id);
+      renderOverview();
+      renderFnStrip();
+      renderExplainTargets();
+      renderExplainMeta();
+      renderFootMeta();
+      toast('AI 已补全参数、变量与底层函数说明', 'ok');
+    } catch (err) {
+      if (runId !== state.runId) return;
+      toast('AI 结构增强失败：' + cleanErr(err) + '（已使用本地分析）', 'warn', 5200);
+    } finally {
+      state.aiBusy = false;
+      setAiStatus(state.config.hasKey ? 'online' : 'offline');
+    }
+  }
+
+  function renderAll() {
+    updateLangPill();
+    renderOverview();
+    renderExplainTargets();
+    renderExplain();
+    renderDebug();
+    renderFootMeta();
+    renderFnStrip();
+    if (state.srcMode === 'view') renderCodeView();
+  }
+
+  // -------------------------------------------------------------------------
+  // 截图识别
+  // -------------------------------------------------------------------------
+  function cleanOcrText(text) {
+    let out = String(text || '')
+      .replace(/[（]/g, '(').replace(/[）]/g, ')')
+      .replace(/[［【]/g, '[').replace(/[］】]/g, ']')
+      .replace(/[｛]/g, '{').replace(/[｝]/g, '}')
+      .replace(/[，]/g, ',').replace(/[；]/g, ';').replace(/[：]/g, ':')
+      .replace(/[。]/g, '.').replace(/[＝]/g, '=').replace(/[＋]/g, '+')
+      .replace(/[－]/g, '-').replace(/[＊]/g, '*').replace(/[／]/g, '/')
+      .replace(/[＜]/g, '<').replace(/[＞]/g, '>').replace(/[＿]/g, '_')
+      .replace(/[“”]/g, '"').replace(/[‘’]/g, "'")
+      .replace(/[｜]/g, '|').replace(/[＆]/g, '&')
+      .replace(/\u200b/g, '')
+      .replace(/\u00a0/g, ' ')
+      .replace(/\s+$/g, '');
+    out = out.replace(/\b(?:[A-Za-z] ){3,}[A-Za-z]\b/g, (m) => m.replace(/ /g, ''));
+    out = out.replace(/\s*([,;:)\]}])\s*/g, '$1 ').replace(/\s*([([{<])\s*/g, '$1');
+    out = out.replace(/[ ]{2,}/g, ' ');
+    return out.trimEnd();
+  }
+
+  function reconstructOcr(data) {
+    const rawLines = (data.lines || []).filter(Boolean);
+    const words = [];
+    for (const line of rawLines) {
+      for (const w of line.words || []) {
+        const text = String(w.text || '').trim();
+        if (!text) continue;
+        words.push({
+          text,
+          x: Number(w.x) || 0,
+          y: Number(w.y) || 0,
+          w: Number(w.w) || 0,
+          h: Number(w.h) || 0,
+        });
+      }
+    }
+    if (!words.length) {
+      const charW = Math.max(6, Math.min(24, (Number(data.width) || 1200) / 95));
+      const base = Math.min(...rawLines.map((l) => Number(l.x) || 0));
+      return rawLines
+        .filter((l) => String(l.text || '').trim())
+        .map((l) => {
+          const indent = Math.max(0, Math.min(80, Math.round(((Number(l.x) || 0) - base) / charW)));
+          return ' '.repeat(indent) + cleanOcrText(l.text);
+        })
+        .join('\n');
+    }
+
+    const heights = words.map((w) => w.h).filter((h) => h > 2).sort((a, b) => a - b);
+    const lineH = heights.length ? heights[Math.floor(heights.length / 2)] : 20;
+    words.sort((a, b) => a.y + a.h / 2 - (b.y + b.h / 2) || a.x - b.x);
+
+    const clusters = [];
+    for (const w of words) {
+      const cy = w.y + w.h / 2;
+      let cluster = null;
+      for (const c of clusters) {
+        if (Math.abs(c.cy - cy) < lineH * 0.62) { cluster = c; break; }
+      }
+      if (!cluster) {
+        cluster = { cy, words: [] };
+        clusters.push(cluster);
+      }
+      cluster.words.push(w);
+      cluster.cy = (cluster.cy * (cluster.words.length - 1) + cy) / cluster.words.length;
+    }
+    clusters.sort((a, b) => a.cy - b.cy);
+
+    const widths = words
+      .map((w) => w.w / Math.max(1, w.text.length))
+      .filter((n) => n > 3)
+      .sort((a, b) => a - b);
+    const charW = widths.length ? Math.max(5, Math.min(30, widths[Math.floor(widths.length / 2)])) : 12;
+
+    const baseX = Math.min(...clusters.map((c) => Math.min(...c.words.map((w) => w.x))));
+    return clusters
+      .map((c) => {
+        c.words.sort((a, b) => a.x - b.x);
+        let text = '';
+        let prev = null;
+        for (const w of c.words) {
+          if (prev) {
+            const gap = w.x - (prev.x + prev.w);
+            if (gap > charW * 0.55) text += ' ';
+          }
+          text += w.text;
+          prev = w;
+        }
+        text = cleanOcrText(text);
+        const minX = Math.min(...c.words.map((w) => w.x));
+        const indent = Math.max(0, Math.min(80, Math.round((minX - baseX) / charW)));
+        return ' '.repeat(indent) + text;
+      })
+      .join('\n');
+  }
+
+  async function handleImageFile(file) {
+    if (!file) return;
+    if (!/^image\//.test(file.type)) {
+      toast('请选择图片文件', 'warn');
+      return;
+    }
+    if (file.size > 12 * 1024 * 1024) {
+      toast('图片太大（超过 12MB），请压缩后再试', 'warn');
+      return;
+    }
+    state.ocr.busy = true;
+    switchSourceTab('image');
+    dom.dropZone.hidden = true;
+    dom.ocrResult.hidden = true;
+    dom.ocrLoading.hidden = false;
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error('读取图片失败'));
+        reader.readAsDataURL(file);
+      });
+      const data = await window.api.ocr(dataUrl);
+      const text = data.code && String(data.code).trim() ? data.code : reconstructOcr(data);
+      if (!text.trim()) throw new Error('没有识别到文字，请换一张更清晰的截图');
+      state.ocr.text = text;
+      dom.ocrText.value = text;
+      dom.ocrBadge.textContent = `识别完成 · ${linesCount(text)} 行 · ${data.engine === 'tesseract' ? 'Tesseract' : '系统 OCR'}`;
+      dom.ocrResult.hidden = false;
+      dom.dropZone.hidden = true;
+    } catch (err) {
+      toast(cleanErr(err), 'err', 5200);
+      dom.dropZone.hidden = false;
+      dom.ocrResult.hidden = true;
+    } finally {
+      state.ocr.busy = false;
+      dom.ocrLoading.hidden = true;
+    }
+  }
+
+  function linesCount(text) {
+    return String(text || '').split('\n').filter((l) => l.trim()).length;
+  }
+
+  async function pasteImageFromClipboard() {
+    try {
+      const dataUrl = await window.api.readClipboardImage();
+      if (!dataUrl) {
+        toast('剪贴板里没有图片，请先截图（Win+Shift+S）再试', 'warn');
+        return;
+      }
+      const res = await fetch(dataUrl);
+      const blob = await res.blob();
+      const file = new File([blob], 'clipboard.png', { type: blob.type || 'image/png' });
+      await handleImageFile(file);
+    } catch (err) {
+      toast('读取剪贴板图片失败：' + cleanErr(err), 'err');
+    }
+  }
+
+  function useOcrText() {
+    const text = dom.ocrText.value.trim();
+    if (!text) {
+      toast('识别结果为空', 'warn');
+      return;
+    }
+    state.code = normalizeCode(text);
+    state.lang = 'auto';
+    dom.langSelect.value = 'auto';
+    state.analysis = null;
+    state.explain.content = '';
+    state.trace.data = null;
+    showEditor(true);
+    updateLangPill();
+    renderOverview();
+    renderExplain();
+    renderDebug();
+    saveDoc();
+    toast('已放入源码编辑区，确认后点「解析并讲解」', 'ok');
+  }
+
+  async function fixOcrText() {
+    if (!state.config.hasKey) {
+      toast('AI 修复需要先配置 API Key', 'warn');
+      return;
+    }
+    const text = dom.ocrText.value;
+    if (!text.trim()) return;
+    const btn = dom.btnOcrFix;
+    btn.disabled = true;
+    btn.textContent = '修复中…';
+    try {
+      const fixed = await AI.fixOcr(text);
+      dom.ocrText.value = fixed.trim();
+      toast('AI 已尝试还原代码，请检查后再使用', 'ok');
+    } catch (err) {
+      toast('AI 修复失败：' + cleanErr(err), 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'AI 修复识别错误';
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 设置
+  // -------------------------------------------------------------------------
+  async function loadConfig() {
+    try {
+      state.config = await window.api.getConfig();
+    } catch {
+      state.config = { hasKey: false, apiBase: 'https://api.deepseek.com/v1', model: 'deepseek-chat' };
+    }
+    setAiStatus(state.config.hasKey ? 'online' : 'offline');
+    renderExplainMeta();
+  }
+
+  async function openSettings() {
+    dom.setBase.value = state.config.apiBase || 'https://api.deepseek.com/v1';
+    dom.setModel.value = state.config.model || 'deepseek-chat';
+    dom.setKey.value = '';
+    dom.setKey.placeholder = state.config.hasKey ? '已保存密钥，留空保持不变' : 'sk-...';
+    dom.keyState.textContent = state.config.hasKey ? '已配置' : '未配置';
+    dom.keyState.style.display = state.config.hasKey ? '' : 'none';
+    dom.keyHint.textContent = state.config.hasKey
+      ? `当前密钥：${state.config.keyHint || '已保存'}（仅保存在本机配置目录）`
+      : '密钥只保存在本机配置目录，不会上传到除模型服务商之外的任何地方。';
+    dom.testResult.textContent = '';
+    dom.testResult.className = 'test-result';
+    try {
+      const info = await window.api.appInfo();
+      dom.aboutVersion.textContent = `码镜 CodeLens v${info.version} · Electron ${info.electron}`;
+    } catch { /* ignore */ }
+    dom.settingsModal.hidden = false;
+    dom.setBase.focus();
+  }
+
+  function closeSettings() {
+    dom.settingsModal.hidden = true;
+  }
+
+  async function saveSettings() {
+    const payload = {
+      apiBase: dom.setBase.value.trim() || 'https://api.deepseek.com/v1',
+      model: dom.setModel.value.trim() || 'deepseek-chat',
+    };
+    if (dom.setKey.value.trim()) payload.apiKey = dom.setKey.value.trim();
+    const res = await window.api.saveConfig(payload);
+    if (!res || !res.ok) {
+      toast('保存失败，请检查配置文件权限', 'err');
+      return;
+    }
+    state.config = res.config;
+    setAiStatus(state.config.hasKey ? 'online' : 'offline');
+    renderExplainMeta();
+    closeSettings();
+    toast(state.config.hasKey ? '设置已保存，AI 已就绪' : '设置已保存', 'ok');
+    if (state.analysis) renderOverview();
+  }
+
+  async function testConnection() {
+    const btn = dom.btnTestKey;
+    btn.disabled = true;
+    dom.testResult.textContent = '测试中…';
+    dom.testResult.className = 'test-result';
+    try {
+      const res = await window.api.testConnection({
+        apiBase: dom.setBase.value.trim(),
+        model: dom.setModel.value.trim(),
+        apiKey: dom.setKey.value.trim() || undefined,
+      });
+      if (res.ok) {
+        dom.testResult.textContent = `连接正常：${res.reply || 'OK'}`;
+        dom.testResult.className = 'test-result ok';
+      } else {
+        dom.testResult.textContent = res.error || '连接失败';
+        dom.testResult.className = 'test-result err';
+      }
+    } catch (err) {
+      dom.testResult.textContent = cleanErr(err);
+      dom.testResult.className = 'test-result err';
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 持久化
+  // -------------------------------------------------------------------------
+  function saveDoc() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      try {
+        localStorage.setItem(LS.doc, JSON.stringify({
+          code: state.code,
+          lang: state.lang,
+          savedAt: Date.now(),
+        }));
+      } catch { /* ignore quota */ }
+    }, 450);
+  }
+
+  async function restoreDoc() {
+    let saved = null;
+    try {
+      saved = JSON.parse(localStorage.getItem(LS.doc) || 'null');
+    } catch { saved = null; }
+    if (!saved || typeof saved.code !== 'string') return false;
+    state.code = saved.code;
+    state.lang = saved.lang || 'auto';
+    dom.codeInput.value = saved.code;
+    dom.langSelect.value = state.lang;
+    updateEditorNow();
+    updateLangPill();
+    saveDoc();
+    await runAnalyze({ silent: true, explain: false, ai: false });
+    return true;
+  }
+
+  // -------------------------------------------------------------------------
+  // 标签页
+  // -------------------------------------------------------------------------
+  function setTab(tab) {
+    state.activeTab = tab;
+    $$('.tab', dom.rightTabs).forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+    $$('.tab-page').forEach((p) => p.classList.toggle('active', p.id === 'tab-' + tab));
+    if (tab !== 'debug') pauseDebug();
+    const body = $('.tab-body');
+    if (body) body.scrollTop = 0;
+  }
+
+  // -------------------------------------------------------------------------
+  // 演示 / 截图辅助
+  // -------------------------------------------------------------------------
+  function loadSample(index) {
+    const i = typeof index === 'number' ? index : state.sampleIndex % SAMPLES.length;
+    state.sampleIndex = (i + 1) % SAMPLES.length;
+    const s = SAMPLES[i];
+    state.code = s.code;
+    state.lang = 'auto';
+    state.analysis = null;
+    state.explain.content = '';
+    state.trace.data = null;
+    state.selectedModuleId = null;
+    dom.codeInput.value = s.code;
+    dom.langSelect.value = 'auto';
+    showEditor(false);
+    updateEditorNow();
+    updateLangPill();
+    renderOverview();
+    renderExplain();
+    renderDebug();
+    saveDoc();
+    toast(`已载入示例：${s.name}`, 'info', 2200);
+  }
+
+  async function captureAll(dir) {
+    // 用于生成 README 截图：由主进程调用
+    loadSample(0);
+    console.log('captureAll: hasKey=' + state.config.hasKey + ' base=' + state.config.apiBase + ' model=' + state.config.model);
+    await runAnalyze({ explain: false, silent: true });
+    console.log('captureAll: analyzed ai=' + (state.analysis && state.analysis.ai));
+    await generateExplain('overall', { force: true });
+    console.log('captureAll: explain len=' + (state.explain.content || '').length + ' ai=' + state.explain.ai);
+    setTab('overview');
+    return true;
+  }
+
+  // -------------------------------------------------------------------------
+  // 事件
+  // -------------------------------------------------------------------------
+  function bindEvents() {
+    dom.codeInput.addEventListener('input', () => {
+      state.code = dom.codeInput.value;
+      if (state.analysis) state.analysisStale = true;
+      scheduleEditorUpdate();
+      updateLangPill();
+      renderFootMeta();
+      saveDoc();
+      clearTimeout(detectTimer);
+      detectTimer = setTimeout(() => { if (!state.analysis) renderOverview(); }, 600);
+    });
+    dom.codeInput.addEventListener('scroll', syncEditorScroll);
+    dom.codeInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        const start = dom.codeInput.selectionStart;
+        const end = dom.codeInput.selectionEnd;
+        dom.codeInput.value = dom.codeInput.value.slice(0, start) + '    ' + dom.codeInput.value.slice(end);
+        dom.codeInput.selectionStart = dom.codeInput.selectionEnd = start + 4;
+        dom.codeInput.dispatchEvent(new Event('input'));
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        runAnalyze();
+      }
+    });
+
+    dom.btnAnalyze.addEventListener('click', () => runAnalyze());
+    dom.btnEdit.addEventListener('click', () => showEditor(false));
+    dom.btnClear.addEventListener('click', () => {
+      if (!state.code && !dom.codeInput.value) return;
+      if (!window.confirm('清空当前代码？此操作不可撤销。')) return;
+      state.code = '';
+      dom.codeInput.value = '';
+      state.analysis = null;
+      state.analysisStale = false;
+      state.explain.content = '';
+      state.trace.data = null;
+      state.selectedModuleId = null;
+      showEditor(true);
+      updateEditorNow();
+      updateLangPill();
+      renderAll();
+      saveDoc();
+      toast('已清空', 'info');
+    });
+    dom.btnSample.addEventListener('click', () => loadSample());
+
+    dom.srcTabs.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-srctab]');
+      if (!btn) return;
+      if (btn.dataset.srctab === 'image') {
+        switchSourceTab('image');
+        if (state.code && state.srcMode === 'image') { /* keep */ }
+      } else {
+        if (state.srcMode === 'image') {
+          if (state.analysis) showCodeView();
+          else showEditor(false);
+        }
+      }
+    });
+
+    dom.btnPickImage.addEventListener('click', () => dom.fileInput.click());
+    dom.fileInput.addEventListener('change', () => {
+      const f = dom.fileInput.files && dom.fileInput.files[0];
+      dom.fileInput.value = '';
+      if (f) handleImageFile(f);
+    });
+    dom.dropZone.addEventListener('click', (e) => {
+      if (e.target.closest('button')) return;
+      dom.fileInput.click();
+    });
+    ['dragenter', 'dragover'].forEach((ev) => dom.dropZone.addEventListener(ev, (e) => {
+      e.preventDefault();
+      dom.dropZone.classList.add('drag');
+    }));
+    ['dragleave', 'drop'].forEach((ev) => dom.dropZone.addEventListener(ev, (e) => {
+      e.preventDefault();
+      dom.dropZone.classList.remove('drag');
+    }));
+    dom.dropZone.addEventListener('drop', (e) => {
+      const f = e.dataTransfer.files && e.dataTransfer.files[0];
+      if (f) handleImageFile(f);
+    });
+    document.addEventListener('dragover', (e) => { if (e.dataTransfer && e.dataTransfer.types.includes('Files')) e.preventDefault(); });
+    document.addEventListener('drop', (e) => {
+      if (e.target.closest('#dropZone')) return;
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0] && /^image\//.test(e.dataTransfer.files[0].type)) {
+        e.preventDefault();
+        switchSourceTab('image');
+        handleImageFile(e.dataTransfer.files[0]);
+      }
+    });
+    dom.btnPasteImage.addEventListener('click', pasteImageFromClipboard);
+    document.addEventListener('paste', (e) => {
+      if (e.target === dom.codeInput || e.target === dom.ocrText) return;
+      const items = e.clipboardData && e.clipboardData.items;
+      if (!items) return;
+      for (const item of items) {
+        if (item.type && item.type.startsWith('image/')) {
+          const f = item.getAsFile();
+          if (f) {
+            e.preventDefault();
+            switchSourceTab('image');
+            handleImageFile(f);
+          }
+          break;
+        }
+      }
+    });
+    dom.btnOcrCancel.addEventListener('click', () => {
+      dom.ocrResult.hidden = true;
+      dom.dropZone.hidden = false;
+    });
+    dom.btnOcrUse.addEventListener('click', useOcrText);
+    dom.btnOcrFix.addEventListener('click', fixOcrText);
+
+    dom.langSelect.addEventListener('change', () => {
+      state.lang = dom.langSelect.value;
+      updateLangPill();
+      if (state.analysis && state.srcMode === 'view') {
+        runAnalyze({ explain: false, silent: true, ai: false });
+      }
+      toast(state.lang === 'auto' ? '语言：自动识别' : `语言：${L.langMeta(state.lang).name}`, 'info', 1800);
+    });
+
+    $$('#levelPicker button').forEach((btn) => btn.addEventListener('click', () => {
+      setLevel(btn.dataset.level);
+    }));
+
+    dom.rightTabs.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-tab]');
+      if (!btn) return;
+      setTab(btn.dataset.tab);
+      if (btn.dataset.tab === 'explain' && state.analysis && !state.explain.content) renderExplain();
+      if (btn.dataset.tab === 'debug') renderDebug();
+    });
+
+    dom.fnStrip.addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-id]');
+      if (!chip) return;
+      selectModule(chip.dataset.id, { scroll: true });
+    });
+    dom.codeLines.addEventListener('click', (e) => {
+      const el = e.target.closest('.code-line');
+      if (!el || !state.analysis) return;
+      const line = Number(el.dataset.line);
+      const mod = A.getModuleAtLine(state.analysis, line);
+      if (mod) selectModule(mod.id);
+    });
+    dom.codeLines.addEventListener('dblclick', (e) => {
+      const el = e.target.closest('.code-line');
+      if (!el || !state.analysis) return;
+      const mod = A.getModuleAtLine(state.analysis, Number(el.dataset.line));
+      if (mod) selectModule(mod.id, { openDetail: true });
+    });
+    dom.footMeta.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-act="foot-detail"]');
+      if (btn) selectModule(state.selectedModuleId, { openDetail: true });
+    });
+    dom.structure.addEventListener('click', (e) => {
+      const item = e.target.closest('[data-id]');
+      if (!item) return;
+      selectModule(item.dataset.id, { openDetail: true, scroll: true });
+    });
+    dom.moduleDetail.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-act]');
+      if (!btn) return;
+      const act = btn.dataset.act;
+      if (act === 'locate') {
+        const m = selectedModule();
+        if (m && state.srcMode === 'view') scrollCodeToLine(m.startLine);
+      } else if (act === 'explain-mod') {
+        state.explain.target = state.selectedModuleId;
+        setTab('explain');
+        generateExplain(state.selectedModuleId, { force: false });
+      } else if (act === 'debug-mod') {
+        state.explain.target = state.selectedModuleId;
+        generateTrace('');
+      }
+    });
+
+    dom.explainTarget.addEventListener('change', () => {
+      state.explain.target = dom.explainTarget.value;
+      state.explain.content = '';
+      state.explain.status = 'idle';
+      state.explain.ai = false;
+      renderExplain();
+      if (state.explain.cache.has(explainCacheKey(state.explain.target))) {
+        generateExplain(state.explain.target);
+      } else if (state.config.hasKey && state.analysis) {
+        generateExplain(state.explain.target, { force: true });
+      }
+    });
+    dom.btnRegenExplain.addEventListener('click', () => generateExplain(state.explain.target, { force: true }));
+    dom.btnExplainAll.addEventListener('click', () => {
+      state.explain.target = 'overall';
+      setTab('explain');
+      generateExplain('overall', { force: true });
+    });
+    dom.btnExplainStart.addEventListener('click', () => {
+      if (!state.analysis) { showEditor(true); return; }
+      generateExplain(state.explain.target, { force: true });
+    });
+    dom.btnDebugAll.addEventListener('click', () => generateTrace(''));
+    dom.btnDebug.addEventListener('click', () => generateTrace(''));
+    dom.btnTrace.addEventListener('click', () => generateTrace(dom.debugHint.value));
+
+    dom.dbgPrev.addEventListener('click', () => setDebugIndex(state.trace.index - 1, true));
+    dom.dbgNext.addEventListener('click', () => setDebugIndex(state.trace.index + 1, true));
+    dom.dbgPlay.addEventListener('click', toggleDebugPlay);
+    dom.dbgSpeed.addEventListener('input', () => {
+      state.trace.speed = Number(dom.dbgSpeed.value) || 1;
+      if (state.trace.playing) scheduleDebugTick();
+    });
+    dom.dbgTimeline.addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-step]');
+      if (chip) setDebugIndex(Number(chip.dataset.step), true);
+    });
+
+    dom.btnExport.addEventListener('click', async () => {
+      if (!state.explain.content) { toast('还没有可导出的讲解', 'warn'); return; }
+      const level = levelMeta(state.level);
+      const target = state.explain.target === 'overall' ? '整体代码' : moduleLabel(state.analysis.modules.find((m) => m.id === state.explain.target));
+      const header = `# 码镜 CodeLens · 代码讲解\n\n- 语言：${state.analysis.languageName}\n- 范围：${target}\n- 受众：${level.name}\n- 生成时间：${friendlyTime()}\n\n---\n\n`;
+      const res = await window.api.saveFile({ defaultName: `codelens-${Date.now()}.md`, content: header + state.explain.content });
+      if (res && res.ok) toast('已导出到 ' + res.filePath, 'ok', 3800);
+    });
+
+    dom.btnSettings.addEventListener('click', openSettings);
+    dom.aiChip.addEventListener('click', openSettings);
+    dom.btnSettingsClose.addEventListener('click', closeSettings);
+    dom.btnSettingsCancel.addEventListener('click', closeSettings);
+    dom.btnSettingsSave.addEventListener('click', saveSettings);
+    dom.btnTestKey.addEventListener('click', testConnection);
+    dom.btnClearKey.addEventListener('click', async () => {
+      if (!state.config.hasKey) { toast('当前没有配置密钥', 'info'); return; }
+      const res = await window.api.saveConfig({ clearKey: true });
+      if (res && res.ok) {
+        state.config = res.config;
+        setAiStatus('offline');
+        dom.keyState.style.display = 'none';
+        dom.keyHint.textContent = '已清除本机保存的密钥。';
+        dom.setKey.value = '';
+        toast('已清除密钥，切换到本地模式', 'info');
+        if (state.analysis) { state.explain.content = ''; renderExplain(); renderOverview(); }
+      }
+    });
+    dom.settingsModal.addEventListener('click', (e) => { if (e.target === dom.settingsModal) closeSettings(); });
+    dom.linkGithub.addEventListener('click', (e) => {
+      e.preventDefault();
+      window.api.openExternal('https://github.com/zjingbo174-png/codelens');
+    });
+
+    dom.btnTheme.addEventListener('click', () => {
+      const now = document.documentElement.getAttribute('data-theme');
+      applyTheme(now === 'dark' ? 'light' : 'dark');
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (!dom.settingsModal.hidden) {
+        if (e.key === 'Escape') closeSettings();
+        return;
+      }
+      const tag = (e.target && e.target.tagName) || '';
+      const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable);
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        runAnalyze();
+        return;
+      }
+      if (typing) return;
+      if (state.activeTab === 'debug' && state.trace.data) {
+        if (e.code === 'Space') { e.preventDefault(); toggleDebugPlay(); }
+        else if (e.key === 'ArrowRight') { e.preventDefault(); setDebugIndex(state.trace.index + 1, true); }
+        else if (e.key === 'ArrowLeft') { e.preventDefault(); setDebugIndex(state.trace.index - 1, true); }
+      }
+    });
+
+    // 左右分栏拖拽
+    let dragging = false;
+    const onMove = (e) => {
+      if (!dragging) return;
+      const rect = dom.workspace.getBoundingClientRect();
+      const pct = ((e.clientX - rect.left) / rect.width) * 100;
+      const clamped = Math.max(28, Math.min(64, pct));
+      dom.workspace.style.setProperty('--src-w', clamped + '%');
+    };
+    dom.splitter.addEventListener('pointerdown', (e) => {
+      dragging = true;
+      dom.splitter.classList.add('dragging');
+      dom.splitter.setPointerCapture(e.pointerId);
+      document.body.style.cursor = 'col-resize';
+    });
+    dom.splitter.addEventListener('pointermove', onMove);
+    dom.splitter.addEventListener('pointerup', () => {
+      dragging = false;
+      dom.splitter.classList.remove('dragging');
+      document.body.style.cursor = '';
+      localStorage.setItem('codelens.srcw', dom.workspace.style.getPropertyValue('--src-w'));
+    });
+    dom.splitter.addEventListener('pointercancel', () => { dragging = false; dom.splitter.classList.remove('dragging'); document.body.style.cursor = ''; });
+  }
+
+  function setLevel(levelId) {
+    state.level = levelId;
+    localStorage.setItem(LS.level, levelId);
+    $$('#levelPicker button').forEach((b) => b.classList.toggle('active', b.dataset.level === levelId));
+    renderExplainMeta();
+    if (state.analysis && state.explain.content) {
+      if (state.activeTab === 'explain') {
+        scheduleLevelRegenerate();
+      } else {
+        state.explain.content = '';
+        state.explain.ai = false;
+        renderExplain();
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 启动
+  // -------------------------------------------------------------------------
+  async function init() {
+    cacheDom();
+    buildLangSelect();
+    bindEvents();
+
+    const theme = localStorage.getItem(LS.theme) || 'dark';
+    applyTheme(theme);
+    const savedLevel = localStorage.getItem(LS.level);
+    if (savedLevel && AI.LEVELS[savedLevel]) state.level = savedLevel;
+    $$('#levelPicker button').forEach((b) => b.classList.toggle('active', b.dataset.level === state.level));
+
+    const savedWidth = localStorage.getItem('codelens.srcw');
+    if (savedWidth && /%$/.test(savedWidth)) dom.workspace.style.setProperty('--src-w', savedWidth);
+
+    dom.dbgSpeed.value = String(state.trace.speed);
+    await loadConfig();
+    setAiStatus(state.config.hasKey ? 'online' : 'offline');
+    renderDebug();
+    renderExplain();
+
+    const restored = await restoreDoc();
+    if (!restored) {
+      showEditor(false);
+      updateLangPill();
+      renderOverview();
+      renderExplain();
+    }
+    state.ready = true;
+
+    // 允许主进程在截图模式下驱动界面
+    window.__codelens = {
+      state,
+      loadSample,
+      runAnalyze,
+      generateExplain,
+      generateTrace,
+      setTab,
+      selectModule,
+      captureAll,
+      setLevel,
+      testOcr: async (dataUrl) => {
+        const data = await window.api.ocr(dataUrl);
+        return {
+          code: data.code && String(data.code).trim() ? data.code : reconstructOcr(data),
+          lines: data.lines || 0,
+          language: data.language || (data.engine === 'tesseract' ? 'eng+chi_sim' : ''),
+          engine: data.engine,
+        };
+      },
+      testImage: async (dataUrl) => {
+        const res = await fetch(dataUrl);
+        const blob = await res.blob();
+        const file = new File([blob], 'screenshot.png', { type: blob.type || 'image/png' });
+        await handleImageFile(file);
+        return dom.ocrText.value;
+      },
+    };
+  }
+
+  window.addEventListener('error', (e) => {
+    console.error('RENDER ERROR:', e.message, e.filename + ':' + e.lineno);
+  });
+  window.addEventListener('unhandledrejection', (e) => {
+    console.error('UNHANDLED REJECTION:', e.reason && (e.reason.stack || e.reason.message || e.reason));
+  });
+
+  window.addEventListener('DOMContentLoaded', init);
+})();

@@ -1,0 +1,17 @@
+node_modules/
+release/
+dist/
+*.log
+ocr-test*.png
+ocr-test*.json
+ocr-test-result.txt
+electron-out.log
+electron-err.log
+pkg-out.log
+pkg-err.log
+ocr-out.log
+ocr-err.log
+docs/screenshots/*.tmp
+docs/screenshots/*.log
+.DS_Store
+Thumbs.db
