@@ -78,11 +78,10 @@ AI 写代码越来越快，但「把代码讲明白」仍然很难：函数套�
 
 ## 快速开始
 
-### 直接运行（Windows 便携版）
+### 直接下载（Windows x64 便携版）
 
-```text
-release/CodeLens-win32-x64/CodeLens.exe
-```
+从 [Releases · v1.0.0](https://github.com/zjingbo174-png/codelens/releases/tag/v1.0.0) 下载 `CodeLens-v1.0.0-win32-x64.zip`，解压后运行 `CodeLens.exe`。  
+本地打包时产物在 `release/CodeLens-win32-x64/`（该目录不提交到仓库）。
 
 也可以双击桌面上的 **「码镜 CodeLens」** 快捷方式。
 
