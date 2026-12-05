@@ -170,6 +170,13 @@ a:hover { text-decoration: underline; }
   border: 0;
   background: transparent;
 }
+.lang-pill::after {
+  content: "▾";
+  font-size: 9px;
+  color: var(--faint);
+  margin-left: 2px;
+  transform: translateY(-1px);
+}
 .lang-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); box-shadow: 0 0 0 3px rgba(148, 163, 184, 0.1); }
 .lang-pill .conf { color: var(--faint); font-size: 10.5px; font-variant-numeric: tabular-nums; }
 

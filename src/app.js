@@ -1464,6 +1464,7 @@ public class BinarySearch {
       }
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();
+        e.stopPropagation();
         runAnalyze();
       }
     });

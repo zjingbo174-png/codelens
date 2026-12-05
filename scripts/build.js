@@ -40,6 +40,7 @@ function findElectronZipDir() {
     electronZipDir: electronZipDir || undefined,
     ignore: [
       /^\/release($|\/)/,
+      /^\/dist($|\/)/,
       /^\/docs($|\/)/,
       /^\/\.git($|\/)/,
       /^\/scripts\/(?:build\.js|make-icon\.py|make-ocr.*\.py|test-.*\.js|syntax-check\.js|capture\.js)$/,
