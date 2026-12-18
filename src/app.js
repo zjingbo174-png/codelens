@@ -869,6 +869,7 @@ public class BinarySearch {
       dom.explainEmpty.querySelector('p').textContent = '先在左侧粘贴代码或上传截图，点击「解析并讲解」。';
       dom.btnExplainStart.textContent = '去解析代码';
       renderExplainMeta();
+      if (window.CodeLensV2 && window.CodeLensV2.onExplainRender) window.CodeLensV2.onExplainRender();
       return;
     }
     const has = !!String(state.explain.content || '').trim();
@@ -886,6 +887,7 @@ public class BinarySearch {
     annotateExplainSteps();
     restoreExplainActiveStep();
     applyPendingExplainJump();
+    if (window.CodeLensV2 && window.CodeLensV2.onExplainRender) window.CodeLensV2.onExplainRender();
   }
 
   function renderExplainMeta() {
@@ -2083,6 +2085,16 @@ public class BinarySearch {
         return dom.ocrText.value;
       },
     };
+    window.CodeLensHost = {
+      state,
+      dom,
+      hash,
+      flowStepElements,
+      renderExplain,
+      renderExplainMeta,
+      showCodeView,
+    };
+    if (window.CodeLensV2 && window.CodeLensV2.init) window.CodeLensV2.init(window.CodeLensHost);
   }
 
   window.addEventListener('error', (e) => {

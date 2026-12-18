@@ -184,6 +184,13 @@
             <button class="btn ghost sm" id="btnExport">导出</button>
             <button class="btn accent sm" id="btnDebug">调试模式</button>
           </div>
+          <div class="explain-step-nav" id="explainStepNav" hidden>
+            <button class="btn ghost sm" id="btnStepPrev" title="上一步（Alt+↑）">上一步</button>
+            <span class="step-nav-label" id="stepNavLabel" aria-live="polite">步骤 0 / 0</span>
+            <button class="btn ghost sm" id="btnStepNext" title="下一步（Alt+↓）">下一步</button>
+            <button class="btn ghost sm" id="btnStepFoldAll">折叠全部</button>
+            <span class="step-nav-hint">点击步骤可联动左侧源码，Alt+↑/↓ 切换步骤</span>
+          </div>
           <div class="explain-meta" id="explainMeta"></div>
           <div class="markdown" id="explainContent"></div>
           <div class="empty-state compact" id="explainEmpty">
@@ -321,5 +328,6 @@
 <script src="lib/ai.js"></script>
 <script src="lib/markdown.js"></script>
 <script src="app.js"></script>
+<script src="v2.js"></script>
 </body>
 </html>
