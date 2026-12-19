@@ -1,0 +1,11 @@
+v2.0.0 D32 targeted reruns
+
+=== D2 targeted rerun ===
+[pass] Day 2 single-step QA: local, AI stream, step switch, stop, retry, visible error, rerender; fake requests=7
+exit=0
+=== D8 targeted rerun ===
+[pass] Day 8 local Python tests: explicit preview-before-run, real 3 pass + 1 fail + 1 error, TypeError does not stop later cases, real uncovered lines 16/17 and click-to-locate, syntax/invalid-unsupported honest states, code/case edits invalidate late IPC results, run/explanation/debug remain untouched
+exit=0
+=== D11 targeted rerun ===
+[pass] Day 11 local security scan: 13 local rules, Python + JS exact line/severity findings, comments/strings ignored, credential value redacted, click-to-source, clean/empty/too-large/stale/clear states, no code modification or network/AI key required
+exit=0

@@ -129,7 +129,8 @@ const screenshotCode = [
 
     let s = await snap(cdp);
     assert(s.active === 'overview' && s.resultHidden && s.cleanHidden && s.cards.length === 0 && s.meta === '当前没有代码', 'initial view should be idle and show no stale findings');
-    assert(s.tabNames.join(',') === 'overview,explain,debug,run,tests,diff,security', 'security tab should append after existing tabs without removing them');
+    // Day 13+ intentionally append more tabs after security; this day only owns its place after diff.
+    assert(s.tabNames.slice(0, 7).join(',') === 'overview,explain,debug,run,tests,diff,security', 'security tab should append after existing tabs without removing them');
     await cdp.evaluate(`document.querySelector('#rightTabs [data-tab="security"]').click()`);
     await waitFor(() => cdp.evaluate(`document.getElementById('tab-security').classList.contains('active')`), 2000, 'security tab active');
     await click(cdp, 'btnSecurityScan');

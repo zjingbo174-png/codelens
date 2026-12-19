@@ -1,0 +1,50 @@
+v2.0.0 D32 full regression evidence
+Final product code: D31 tip + packaging metadata/docs only (no feature code changed after matrix started)
+
+FIRST FULL SEQUENTIAL RUN
+command: for day in 1..31: node scripts/test-v2-day<day>.js
+day 1  PASS
+day 2  FAILED exit=1 (legacy test expected pre-D3 single-turn prompt/input behavior)
+day 3  PASS
+day 4  PASS
+day 5  PASS
+day 6  PASS
+day 7  PASS
+day 8  FAILED exit=1 (2000 ms UI highlight wait expired under concurrent packaging load)
+day 9  PASS
+day 10 PASS
+day 11 FAILED exit=1 (legacy test expected the old 7-tab-only UI; later tabs are intentionally appended)
+day 12 PASS
+day 13 PASS
+day 14 PASS
+day 15 PASS
+day 16 PASS
+day 17 PASS
+day 18 PASS
+day 19 PASS
+day 20 PASS
+day 21 PASS
+day 22 PASS
+day 23 PASS
+day 24 PASS
+day 25 PASS
+day 26 PASS
+day 27 PASS
+day 28 PASS
+day 29 PASS
+day 30 PASS
+day 31 PASS
+first-run totals: 28 PASS, 3 FAILED (D2, D8, D11)
+
+RESOLUTION
+- D2: test-v2-day2.js updated to assert the current D3 multi-turn contract: newest question is the last user message, prior completed turns are sent as history, same-step turns remain visible, composer clears after completion, stepped history restores on navigation, and failed requests keep the question for retry without inventing an answer. Product code unchanged.
+- D11: test-v2-day11.js now checks that security remains the seventh tab appended after the original six; later library/project tabs may follow. Product code unchanged.
+- D8: test-v2-day8.js highlight wait relaxed from 2000 to 5000 ms only; it had already passed in isolation. Product code unchanged.
+
+TARGETED FINAL RERUNS (same final build, sequential, clean log in v2-day32-reruns.log)
+D2  PASS exit=0
+D8  PASS exit=0
+D11 PASS exit=0
+
+COMBINED RESULT: D1..D31 each have a passing run on this candidate and final targeted reruns pass.
+D32 packaged smoke: node scripts/test-v2-day32-package.js PASS (clean userData profile, local explanation + real Python run stdout 42).

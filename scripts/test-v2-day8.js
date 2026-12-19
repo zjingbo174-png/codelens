@@ -205,7 +205,8 @@ async function main() {
 
     stage = 'uncovered-line-jumps-to-left-code';
     await cdp.evaluate(`document.querySelector('#testUncovered .test-uncovered-line[data-line="16"]').click()`);
-    await waitFor(async () => (await cdp.evaluate(`!!document.querySelector('#codeLines .code-line.test-coverage-hit[data-line="16"]')`)), 2000, 'coverage line highlight');
+    // Leave headroom for busy CI/regression machines; the app action itself is immediate.
+    await waitFor(async () => (await cdp.evaluate(`!!document.querySelector('#codeLines .code-line.test-coverage-hit[data-line="16"]')`)), 5000, 'coverage line highlight');
     s = await snap(cdp);
     assert(s.hitLine === '16' && s.code === BUBBLE, 'coverage reveal did not hit line 16 or changed code');
     assert(/data = \[5, 2, 9, 1, 3\]/.test(await cdp.evaluate(`document.querySelector('#codeLines .code-line[data-line="16"]').textContent`)), 'left line 16 content wrong');

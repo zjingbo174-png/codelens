@@ -134,7 +134,8 @@ function startFakeAi() {
       try { body = JSON.parse(raw); } catch {}
       requests.push({ url: req.url, body });
       res.on('error', () => {});
-      const userText = ((body.messages || []).find((m) => m.role === 'user') || {}).content || '';
+      // Day 3 sends prior history; the newest question is the final user message.
+      const userText = ((body.messages || []).filter((m) => m.role === 'user').pop() || {}).content || '';
       if (userText.includes('触发失败')) {
         res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: { message: 'D2_FAKE_UPSTREAM_BOOM' } }));
@@ -177,7 +178,9 @@ const PANEL = `(() => {
   const active = document.querySelector('#explainContent .explain-step.active');
   const panel = active && active.querySelector(':scope > .step-qa');
   const q = (sel) => panel ? panel.querySelector(sel) : null;
-  const answer = q('.step-qa-answer');
+  // Day 3 keeps completed turns per step; this legacy regression checks the latest turn.
+  const answers = panel ? Array.from(panel.querySelectorAll('.step-qa-answer')) : [];
+  const answer = answers[answers.length - 1] || null;
   const error = q('.step-qa-error');
   const input = q('.step-qa-input');
   const stop = q('.step-qa-stop');
@@ -305,7 +308,7 @@ async function main() {
     assert(s.source === 'local' && s.badge.includes('本地回答') && s.badge.includes('未调用 AI'), `local badge wrong: ${JSON.stringify(s)}`);
     assert(s.answer.includes('用 len(nums) 计算列表长度') && s.answer.includes('3|     n = len(nums)'), `local answer lacks step basis: ${s.answer}`);
     assert(s.answer.includes('这一步用了什么函数？') && s.answerDisplay !== 'none' && !s.answerHidden, 'local answer not visible');
-    assert(s.value === '这一步用了什么函数？' && s.errorHidden && fake.requests.length === 0, 'local path changed input/error or called fake AI');
+    assert(s.value === '' && s.errorHidden && fake.requests.length === 0, 'local path should clear composer/error and not call fake AI');
     assert(s.activeLineState === 3 && s.codeActive === '3' && s.explainLength > 20, 'local answer disturbed Day 1 state');
 
     stage = 'configure fake service';
@@ -329,17 +332,18 @@ async function main() {
     s = await cdp.evaluate(PANEL);
     assert(s.source === 'ai' && s.badge === 'AI 回答 · 已完成' && s.answer === '这一步计算列表的长度。', `AI answer wrong: ${JSON.stringify(s)}`);
     assert(!s.answerHidden && s.errorHidden && !s.sendDisabled && s.stopHidden && !s.readOnly, 'completed controls wrong');
-    assert(s.value === '这一步为什么先求长度？', 'question lost after AI success');
+    assert(s.value === '', 'composer should clear after AI success while history keeps the question');
     assert(fake.requests.length === 1, `expected one fake request, got ${fake.requests.length}`);
     const req1 = fake.requests[0];
     assert(/\/v1\/chat\/completions$/.test(req1.url), `wrong fake endpoint: ${req1.url}`);
     assert(req1.body.stream === true && req1.body.model === 'local-fake', 'request did not use streaming and saved model');
-    assert(req1.body.messages.length === 2 && req1.body.messages[0].role === 'system', 'request messages wrong');
-    const prompt = req1.body.messages[1].content;
-    assert(prompt.includes('"step": "第 3 行"'), `prompt lacks current step title: ${prompt}`);
-    assert(prompt.includes('用 len(nums) 计算列表长度') && prompt.includes('3|     n = len(nums)'), `prompt lacks explanation/source: ${prompt}`);
+    assert(JSON.stringify(req1.body.messages.map((m) => m.role)) === JSON.stringify(['system', 'user', 'assistant', 'user']), 'request should include the completed local turn before the current AI question');
+    const prompt = req1.body.messages[req1.body.messages.length - 1].content;
+    const contextPrompt = req1.body.messages[1].content;
+    assert(contextPrompt.includes('"step": "第 3 行"'), `step context lacks current step title: ${contextPrompt}`);
+    assert(contextPrompt.includes('用 len(nums) 计算列表长度') && contextPrompt.includes('3|     n = len(nums)'), `step context lacks explanation/source: ${contextPrompt}`);
     assert(prompt.includes('这一步为什么先求长度？'), 'prompt lacks question');
-    assert(s.panelCount === 1 && s.allAnswers.length === 1, 'answer leaked into other steps');
+    assert(s.panelCount === 1 && s.allAnswers.length === 2, 'same-step local and AI turns should both remain in this step only');
 
     if (process.env.CODELENS_D2_SCREENSHOT) {
       await sleep(250);
@@ -376,7 +380,7 @@ async function main() {
     s = await cdp.evaluate(PANEL);
     assert(s.status === 'stopped' && s.source === 'ai' && s.badge === 'AI 回答 · 已停止', `stop state wrong: ${JSON.stringify(s)}`);
     assert(s.answer === '慢速第一段' && !s.answerHidden && s.stopHidden && !s.sendDisabled && !s.readOnly && s.aiBusy === 'false', 'stop controls/partial wrong');
-    assert(s.value === '请触发慢速回答并让我停止', 'stop cleared question');
+    assert(s.value === '', 'stop should leave the partial turn in history with an empty composer');
     await sleep(1750);
     s = await cdp.evaluate(PANEL);
     assert(s.status === 'stopped' && s.answer === '慢速第一段', `late delta appeared after stop: ${JSON.stringify(s)}`);
@@ -386,7 +390,7 @@ async function main() {
     await ask('这一步循环做什么？');
     await waitFor(async () => (await cdp.evaluate(PANEL)).status === 'done', 4000, 'AI retry done');
     s = await cdp.evaluate(PANEL);
-    assert(s.answer === '这一步计算列表的长度。' && s.source === 'ai' && s.value === '这一步循环做什么？', 'retry after stop failed');
+    assert(s.answer === '这一步计算列表的长度。' && s.source === 'ai' && s.value === '', 'retry after stop failed');
     assert(s.errorHidden && s.error === '', 'retry kept stale error');
     await sleep(1500);
     s = await cdp.evaluate(PANEL);
@@ -396,19 +400,19 @@ async function main() {
     await cdp.evaluate(`document.querySelector('.code-line[data-line="3"]').click()`);
     await waitFor(async () => (await cdp.evaluate(PANEL)).activeLine === '3', 2000, 'reverse source step change');
     s = await cdp.evaluate(PANEL);
-    assert(s.label === '步骤 1 / 4' && s.panelCount === 1 && s.status === 'idle' && s.answer === '' && s.value === '' && s.answerHidden, `reverse jump leaked QA: ${JSON.stringify(s)}`);
+    assert(s.label === '步骤 1 / 4' && s.panelCount === 1 && s.status === 'done' && s.answer === '这一步计算列表的长度。' && s.value === '' && s.allAnswers.length === 2, `reverse jump should restore this step's completed QA: ${JSON.stringify(s)}`);
     await cdp.evaluate(`document.querySelector('.code-line[data-line="4"]').click()`);
     await waitFor(async () => (await cdp.evaluate(PANEL)).activeLine === '4', 2000, 'reverse source second step');
     s = await cdp.evaluate(PANEL);
-    assert(s.panelCount === 1 && s.status === 'idle' && s.answer === '', 'second reverse jump did not mount clean panel');
+    assert(s.panelCount === 1 && s.status === 'done' && s.answer === '这一步计算列表的长度。' && s.allAnswers.length >= 2, `second reverse jump should restore this step's QA: ${JSON.stringify(s)}`);
 
     stage = 'error-visible';
     await ask('请触发失败场景');
     await waitFor(async () => (await cdp.evaluate(PANEL)).status === 'error', 5000, 'AI error state');
     s = await cdp.evaluate(PANEL);
     assert(s.source === 'ai' && s.badge === 'AI 回答 · 失败' && s.error.includes('回答失败') && s.error.includes('D2_FAKE_UPSTREAM_BOOM'), `visible error wrong: ${JSON.stringify(s)}`);
-    assert(s.errorHidden === false && s.value === '请触发失败场景' && !s.sendDisabled && !s.readOnly && s.stopHidden, 'error lost question or locked controls');
-    assert(s.answer === '' && s.answerHidden, 'error state should not show empty answer');
+    assert(s.errorHidden === false && s.value === '请触发失败场景' && !s.sendDisabled && !s.readOnly && s.stopHidden, `error should keep the failed question available for retry: ${JSON.stringify(s)}`);
+    assert(s.answer === '这一步计算列表的长度。' && s.allAnswers.length === 2, 'failed request must not append a fake answer or erase prior completed turns');
     await ask('这一步改变了哪个变量？');
     await waitFor(async () => (await cdp.evaluate(PANEL)).status === 'done', 4000, 'recover after error');
     s = await cdp.evaluate(PANEL);
