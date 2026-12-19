@@ -430,6 +430,33 @@ a:hover { text-decoration: underline; }
   position: relative;
 }
 .line-code { white-space: pre; padding-right: 24px; flex: 1; }
+.fold-toggle {
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--faint);
+  font: 12px/22px var(--mono);
+  text-align: center;
+  cursor: pointer;
+  user-select: none;
+}
+button.fold-toggle:hover, button.fold-toggle:focus-visible { color: var(--accent-2); background: rgba(34, 211, 238, 0.12); outline: none; border-radius: 5px; }
+.fold-toggle[aria-expanded="true"] { color: var(--accent); }
+.fold-spacer { visibility: hidden; }
+.code-line.fold-hidden { display: none; }
+.fold-summary {
+  margin-left: 16px;
+  padding: 2px 8px;
+  border: 1px solid rgba(34, 211, 238, 0.23);
+  border-radius: 5px;
+  background: rgba(34, 211, 238, 0.07);
+  color: var(--accent-2);
+  font: 11px/18px var(--sans);
+  white-space: nowrap;
+}
 .code-line.fn-start .line-no::before {
   content: "";
   position: absolute;

@@ -102,6 +102,7 @@ public class BinarySearch {
     analysis: null,
     analysisStale: false,
     codeHash: '',
+    folds: new Set(),
     srcMode: 'edit',
     srcTab: 'paste',
     activeTab: 'overview',
@@ -462,27 +463,72 @@ public class BinarySearch {
     const highlighted = state.code.length > HIGHLIGHT_MAX_CHARS ? esc(state.code) : highlightCode(state.code, langId);
     const lines = splitHighlighted(highlighted);
     const startLines = new Map();
+    const foldAtLine = new Map();
     if (state.analysis) {
       for (const m of state.analysis.modules) {
         if (!startLines.has(m.startLine)) startLines.set(m.startLine, m);
+        if (m.endLine > m.startLine) {
+          const existing = foldAtLine.get(m.startLine);
+          if (!existing || m.endLine > existing.endLine) foldAtLine.set(m.startLine, m);
+        }
       }
     }
+    const foldedRanges = state.analysis
+      ? state.analysis.modules.filter((m) => m.endLine > m.startLine && state.folds.has(m.id))
+      : [];
     const selected = selectedModule();
     const html = lines.map((lineHtml, idx) => {
       const lineNo = idx + 1;
       const mod = startLines.get(lineNo);
+      const fold = state.analysis ? foldAtLine.get(lineNo) : null;
+      const collapsed = !!(fold && state.folds.has(fold.id));
       const classes = ['code-line'];
       if (mod) classes.push('fn-start', 'module-start');
       if (selected && lineNo >= selected.startLine && lineNo <= selected.endLine) classes.push('in-module');
       if (lineNo === state.activeLine) classes.push('line-active');
+      if (foldedRanges.some((m) => lineNo > m.startLine && lineNo <= m.endLine)) classes.push('fold-hidden');
       if (state.trace.data && state.trace.data.steps[state.trace.index] && state.trace.data.steps[state.trace.index].line === lineNo) {
         classes.push('debug-current');
       }
       if (state.analysis) classes.push('clickable');
       const title = state.analysis ? ' title="点击定位到这一行的讲解"' : '';
-      return `<div class="${classes.join(' ')}" data-line="${lineNo}"${title}><span class="line-no">${lineNo}</span><span class="line-code">${lineHtml || ' '}</span></div>`;
+      const foldControl = fold
+        ? `<button type="button" class="fold-toggle" data-fold-id="${fold.id}" aria-expanded="${!collapsed}" aria-label="${collapsed ? '展开' : '折叠'}${esc(moduleLabel(fold))}" title="${collapsed ? '展开' : '折叠'} ${esc(moduleLabel(fold))}">${collapsed ? '&#9656;' : '&#9662;'}</button>`
+        : '<span class="fold-toggle fold-spacer" aria-hidden="true"></span>';
+      const foldNote = collapsed && fold
+        ? `<span class="fold-summary">⋯ 已折叠 ${fold.endLine - fold.startLine} 行，点击行首箭头展开</span>`
+        : '';
+      return `<div class="${classes.join(' ')}" data-line="${lineNo}"${title}>${foldControl}<span class="line-no">${lineNo}</span><span class="line-code">${lineHtml || ' '}${foldNote}</span></div>`;
     });
     dom.codeLines.innerHTML = html.join('');
+  }
+
+  function toggleCodeFold(id) {
+    if (!state.analysis) return;
+    const m = state.analysis.modules.find((x) => x.id === id && x.endLine > x.startLine);
+    if (!m) return;
+    if (state.folds.has(id)) state.folds.delete(id); else state.folds.add(id);
+    const top = dom.codeScroll.scrollTop;
+    renderCodeView();
+    dom.codeScroll.scrollTop = top;
+  }
+
+  // A fold must never hide the target of a step, explanation jump or project link.
+  function revealFoldForLine(line) {
+    if (!state.analysis || !state.folds.size) return false;
+    let changed = false;
+    for (const m of state.analysis.modules) {
+      if (m.endLine > m.startLine && state.folds.has(m.id) && line > m.startLine && line <= m.endLine) {
+        state.folds.delete(m.id);
+        changed = true;
+      }
+    }
+    if (changed) {
+      const top = dom.codeScroll.scrollTop;
+      renderCodeView();
+      dom.codeScroll.scrollTop = top;
+    }
+    return changed;
   }
 
   function renderCodeSelection() {
@@ -495,6 +541,7 @@ public class BinarySearch {
   }
 
   function scrollCodeToLine(lineNo, smooth) {
+    revealFoldForLine(lineNo);
     const el = dom.codeLines.querySelector(`.code-line[data-line="${lineNo}"]`);
     if (el) el.scrollIntoView({ block: 'center', behavior: smooth === false ? 'auto' : 'smooth' });
   }
@@ -513,6 +560,7 @@ public class BinarySearch {
     if (!state.analysis) return false;
     const n = Number(line);
     if (!Number.isFinite(n) || n < 1 || n > codeLineCount()) return false;
+    revealFoldForLine(n);
     state.activeLine = n;
     markActiveCodeLine(n);
     const el = dom.codeLines && dom.codeLines.querySelector(`.code-line[data-line="${n}"]`);
@@ -1586,6 +1634,7 @@ public class BinarySearch {
   // 文档身份的唯一变更广播：真实运行页据此取消旧任务、清理旧输出并刷新空态/不可用态。
   // 发出前必须已经更新 state.code / state.lang（以及对应的 DOM 控件）。
   function notifyDocumentChanged() {
+    state.folds.clear();
     document.dispatchEvent(new CustomEvent('codelens:document-changed', {
       detail: { code: state.code, lang: state.lang },
     }));
@@ -1611,6 +1660,7 @@ public class BinarySearch {
     notifyDocumentChanged();
     const analysis = A.analyze(code, state.lang);
     state.analysis = analysis;
+    state.folds.clear();
     state.analysisStale = false;
     state.codeHash = hash(code);
     state.explain = { target: 'overall', content: '', status: 'idle', requestId: null, ai: false, cache: new Map(), seq: 0 };
@@ -2453,6 +2503,12 @@ public class BinarySearch {
       selectModule(chip.dataset.id, { scroll: true });
     });
     dom.codeLines.addEventListener('click', (e) => {
+      const foldBtn = e.target.closest('button.fold-toggle[data-fold-id]');
+      if (foldBtn) {
+        e.stopPropagation();
+        toggleCodeFold(foldBtn.dataset.foldId);
+        return;
+      }
       const el = e.target.closest('.code-line');
       if (!el || !state.analysis) return;
       handleCodeLineClick(Number(el.dataset.line));

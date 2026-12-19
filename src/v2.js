@@ -190,6 +190,8 @@
       host.showCodeView();
     }
 
+    // Day 22: route through the host so a folded containing block expands first.
+    if (typeof host.revealSourceLine === 'function' && host.revealSourceLine(line)) return;
     if (!host.dom || !host.dom.codeLines) return;
     const old = host.dom.codeLines.querySelectorAll('.code-line.line-active');
     old.forEach((node) => node.classList.remove('line-active'));
@@ -1462,6 +1464,7 @@
     if (!host || typeof host.showCodeView !== 'function') return;
     // 切到源码视图只改变左侧的显示方式，不改代码或文档身份。
     host.showCodeView();
+    if (typeof host.revealSourceLine === 'function') host.revealSourceLine(lineNo);
     const runHighlight = () => {
       const lineEl = document.querySelector('#codeLines .code-line[data-line="' + Number(lineNo) + '"]');
       if (!lineEl) return;

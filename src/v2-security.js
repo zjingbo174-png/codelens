@@ -618,6 +618,7 @@
     const host = window.CodeLensHost || window.__codelens;
     if (!host || typeof host.showCodeView !== 'function') return;
     host.showCodeView();
+    if (typeof host.revealSourceLine === 'function') host.revealSourceLine(line);
     const paint = () => {
       const lineEl = document.querySelector('#codeLines .code-line[data-line="' + Number(line) + '"]');
       if (!lineEl) return;
