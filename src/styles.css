@@ -1955,3 +1955,46 @@ a:hover { text-decoration: underline; }
   .history-card-head { flex-direction: column; }
   .history-actions { max-width: none; justify-content: flex-start; }
 }
+
+/* v2 Day 15 · local code snippets */
+.snippet-section { margin: 18px 0 22px; padding: 0 0 20px; border-bottom: 1px solid var(--line-soft); }
+.snippet-head { align-items: flex-start; margin-bottom: 10px; }
+.snippet-head .section-kicker { display: block; color: #86d8ff; font-size: 10px; font-weight: 700; letter-spacing: 0.16em; }
+.snippet-head .section-title { margin: 4px 0 0; color: var(--text); font-size: 16px; }
+.snippet-head .section-caption { max-width: 610px; margin: 5px 0 0; color: var(--muted); font-size: 11px; line-height: 1.65; }
+.snippet-save-card { padding: 12px 13px; border: 1px solid rgba(125, 211, 252, 0.18); border-radius: 12px; background: linear-gradient(135deg, rgba(21, 44, 72, 0.46), rgba(12, 19, 40, 0.55)); }
+.snippet-save-copy { display: flex; flex-direction: column; gap: 3px; }
+.snippet-save-copy strong { color: var(--text); font-size: 12px; }
+.snippet-save-copy span { color: var(--muted); font-size: 10.5px; line-height: 1.6; }
+.snippet-save-row { display: flex; align-items: flex-end; gap: 9px; margin-top: 10px; }
+.snippet-title-field { display: flex; flex: 1 1 auto; flex-direction: column; gap: 5px; min-width: 0; }
+.snippet-title-field > span { color: var(--faint); font-size: 10px; }
+.snippet-title-field input { width: 100%; min-width: 0; padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 8px; outline: none; background: rgba(3, 8, 20, 0.52); color: var(--text); font-size: 11px; }
+.snippet-title-field input:focus { border-color: rgba(125, 211, 252, 0.58); box-shadow: 0 0 0 2px rgba(125, 211, 252, 0.1); }
+.snippet-save-row .library-btn.primary { padding: 9px 13px; border-color: rgba(125, 211, 252, 0.42); background: rgba(56, 132, 192, 0.46); color: #e9f8ff; font-weight: 600; white-space: nowrap; }
+.snippet-save-row .library-btn.primary:hover { background: rgba(56, 132, 192, 0.65); }
+.snippet-status { margin: 9px 0 0; }
+.snippet-status[data-kind="error"] { color: #ffb1bd; }
+.snippet-status[data-kind="ok"] { color: #9fe9d0; }
+.snippet-list { display: flex; flex-direction: column; gap: 9px; margin-top: 12px; }
+.snippet-card { padding: 11px 12px; border: 1px solid var(--line-soft); border-radius: 11px; background: rgba(8, 15, 32, 0.5); }
+.snippet-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 7px; }
+.snippet-card-head h4 { margin: 0; min-width: 0; overflow: hidden; color: var(--text); font-size: 12.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.snippet-pills { display: flex; flex: 0 0 auto; gap: 5px; }
+.snippet-pill { padding: 2px 7px; border: 1px solid rgba(125, 211, 252, 0.2); border-radius: 999px; color: #9bd9f7; background: rgba(125, 211, 252, 0.07); font-size: 9.5px; white-space: nowrap; }
+.snippet-pill.muted { border-color: var(--line-soft); color: var(--faint); background: transparent; }
+.snippet-code { max-height: 108px; margin: 0; overflow: auto; padding: 8px 10px; border: 1px solid rgba(148, 163, 184, 0.12); border-radius: 8px; background: rgba(2, 6, 18, 0.62); color: #d5def7; font-family: var(--mono); font-size: 10.5px; line-height: 1.6; white-space: pre; tab-size: 2; }
+.snippet-code:focus { outline: 1px solid rgba(125, 211, 252, 0.45); outline-offset: 1px; }
+.snippet-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; }
+.snippet-action-note { color: var(--faint); font-size: 9.5px; line-height: 1.55; }
+.snippet-action-buttons { display: flex; flex: 0 0 auto; gap: 6px; }
+.snippet-btn { padding: 6px 9px; font-size: 10.5px; white-space: nowrap; }
+.snippet-btn.warn { border-color: rgba(251, 191, 36, 0.27); color: #f4d68f; background: rgba(251, 191, 36, 0.06); }
+.snippet-btn.warn:hover { background: rgba(251, 191, 36, 0.13); }
+.snippet-empty { margin-bottom: 4px; }
+@media (max-width: 1120px) {
+  .snippet-save-row { align-items: stretch; flex-direction: column; }
+  .snippet-save-row .library-btn.primary { align-self: flex-start; }
+  .snippet-actions { align-items: flex-start; flex-direction: column; }
+  .snippet-card-head { align-items: flex-start; flex-direction: column; }
+}

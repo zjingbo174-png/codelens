@@ -122,6 +122,9 @@ public class BinarySearch {
 
   let editorTimer = null;
   let detectTimer = null;
+  // D15: a full-document snippet replacement may change the editor language. Undo/redo
+  // should restore that presentation state together with the native text history.
+  let snippetLanguageUndo = null;
   let saveTimer = null;
   let levelTimer = null;
   let explainPaintTimer = null;
@@ -357,7 +360,8 @@ public class BinarySearch {
     renderFootMeta();
   }
 
-  function showEditor(focus) {
+  function showEditor(focus, options) {
+    const preserve = !!(options && options.preserveTextState);
     if (!state.code && dom.codeInput.value) state.code = dom.codeInput.value;
     state.srcMode = 'edit';
     switchSourceTab('paste');
@@ -366,14 +370,16 @@ public class BinarySearch {
     dom.codeView.hidden = true;
     dom.btnEdit.hidden = true;
     dom.fnStrip.hidden = true;
-    dom.codeInput.value = state.code || dom.codeInput.value || '';
-    dom.codeInput.setSelectionRange(0, 0);
+    if (!preserve) {
+      dom.codeInput.value = state.code || dom.codeInput.value || '';
+      dom.codeInput.setSelectionRange(0, 0);
+    }
     updateEditorNow();
     dom.btnAnalyze.innerHTML = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m13 2-3 7h6l-3 13"/></svg> 解析并讲解 <kbd>Ctrl ↵</kbd>';
     renderFootMeta();
     if (focus) {
       dom.codeInput.focus();
-      dom.codeInput.setSelectionRange(0, 0);
+      if (!preserve) dom.codeInput.setSelectionRange(0, 0);
     }
   }
 
@@ -1857,6 +1863,129 @@ public class BinarySearch {
   }
 
   // -------------------------------------------------------------------------
+  // D15 · save a real editor selection / full text and put a snippet back
+  // -------------------------------------------------------------------------
+  function captureSnippetSource() {
+    const value = dom.codeInput.value;
+    const editing = state.srcMode === 'edit' && !dom.editorView.hidden;
+    if (!editing) {
+      return { scope: 'full', code: value, start: 0, end: value.length, lang: state.lang };
+    }
+    const rawStart = Number(dom.codeInput.selectionStart);
+    const rawEnd = Number(dom.codeInput.selectionEnd);
+    const start = Math.max(0, Math.min(value.length, Number.isFinite(rawStart) ? rawStart : 0));
+    const end = Math.max(start, Math.min(value.length, Number.isFinite(rawEnd) ? rawEnd : start));
+    if (end > start) return { scope: 'selection', code: value.slice(start, end), start, end, lang: state.lang };
+    return { scope: 'full', code: value, start: 0, end: value.length, lang: state.lang };
+  }
+
+  function setEditorLanguagePreference(lang) {
+    const known = Array.from(dom.langSelect.options).some((option) => option.value === lang);
+    state.lang = known ? lang : 'auto';
+    dom.langSelect.value = state.lang;
+    updateLangPill();
+    updateEditorNow();
+    saveDoc();
+  }
+
+  function insertSnippetNative(text) {
+    const input = dom.codeInput;
+    let sawInput = false;
+    const markInput = () => { sawInput = true; };
+    input.addEventListener('input', markInput, { once: true });
+    let inserted = false;
+    try {
+      inserted = document.execCommand('insertText', false, text);
+    } catch (_) {
+      inserted = false;
+    }
+    input.removeEventListener('input', markInput);
+    if (!inserted) {
+      // Keep a working fallback for environments that disallow execCommand.
+      // Chromium's native editing command is the primary path and preserves undo.
+      input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end');
+      sawInput = false;
+    }
+    if (!sawInput) input.dispatchEvent(new Event('input', { bubbles: true }));
+    return inserted;
+  }
+
+  function applySnippet(snippet, mode) {
+    if (!snippet || typeof snippet.code !== 'string' || !snippet.code.trim()) {
+      return { ok: false, error: '这个片段没有可插入的内容' };
+    }
+    if (mode !== 'insert' && mode !== 'replace') return { ok: false, error: '未知的片段使用方式' };
+    const text = snippet.code;
+    const editingBefore = state.srcMode === 'edit' && !dom.editorView.hidden;
+    const previousValue = dom.codeInput.value;
+    const rawStart = Number(dom.codeInput.selectionStart);
+    const rawEnd = Number(dom.codeInput.selectionEnd);
+    const selectionStart = Math.max(0, Math.min(previousValue.length, Number.isFinite(rawStart) ? rawStart : 0));
+    const selectionEnd = Math.max(selectionStart, Math.min(previousValue.length, Number.isFinite(rawEnd) ? rawEnd : selectionStart));
+    const hasSelection = editingBefore && selectionEnd > selectionStart;
+    snippetLanguageUndo = null;
+    // Preserve the textarea value and native undo stack when revealing the editor.
+    showEditor(false, { preserveTextState: true });
+    dom.codeInput.focus();
+    const input = dom.codeInput;
+    if (mode === 'insert') {
+      if (hasSelection) {
+        // Plain "insert" is additive: keep the selected text and put the snippet after it.
+        // Restore the original selection range afterwards, so saving/inserting does not destroy it.
+        input.setSelectionRange(selectionEnd, selectionEnd);
+        insertSnippetNative(text);
+        input.setSelectionRange(selectionStart, selectionEnd);
+        return {
+          ok: true,
+          mode,
+          scope: 'after-selection',
+          insertedAt: selectionEnd,
+          selectionStart,
+          selectionEnd,
+          language: state.lang,
+          restoredLanguage: false,
+        };
+      }
+      const at = editingBefore ? selectionStart : previousValue.length;
+      input.setSelectionRange(at, at);
+      insertSnippetNative(text);
+      return {
+        ok: true,
+        mode,
+        scope: editingBefore ? 'at-caret' : 'at-end',
+        insertedAt: at,
+        selectionStart: input.selectionStart,
+        selectionEnd: input.selectionEnd,
+        language: state.lang,
+        restoredLanguage: false,
+      };
+    }
+    const replaceStart = hasSelection ? selectionStart : 0;
+    const replaceEnd = hasSelection ? selectionEnd : previousValue.length;
+    const scope = hasSelection ? 'selection' : 'document';
+    input.setSelectionRange(replaceStart, replaceEnd);
+    insertSnippetNative(text);
+    let restoredLanguage = false;
+    if (scope === 'document') {
+      const oldLang = state.lang;
+      setEditorLanguagePreference(snippet.lang || 'auto');
+      restoredLanguage = true;
+      if (state.lang !== oldLang) snippetLanguageUndo = { previousLang: oldLang, appliedLang: state.lang, stage: 'applied' };
+    }
+    return {
+      ok: true,
+      mode,
+      scope,
+      replacedStart: replaceStart,
+      replacedEnd: replaceEnd,
+      selectionStart: input.selectionStart,
+      selectionEnd: input.selectionEnd,
+      language: state.lang,
+      restoredLanguage,
+    };
+  }
+
+  // -------------------------------------------------------------------------
   // 标签页
   // -------------------------------------------------------------------------
   function setTab(tab) {
@@ -1922,6 +2051,20 @@ public class BinarySearch {
       saveDoc();
       clearTimeout(detectTimer);
       detectTimer = setTimeout(() => { if (!state.analysis) renderOverview(); }, 600);
+    });
+    dom.codeInput.addEventListener('beforeinput', (e) => {
+      if (!snippetLanguageUndo) return;
+      if (e.inputType === 'historyUndo' && snippetLanguageUndo.stage === 'applied') {
+        const previous = snippetLanguageUndo.previousLang;
+        snippetLanguageUndo.stage = 'undone';
+        setEditorLanguagePreference(previous);
+      } else if (e.inputType === 'historyRedo' && snippetLanguageUndo.stage === 'undone') {
+        const applied = snippetLanguageUndo.appliedLang;
+        snippetLanguageUndo.stage = 'applied';
+        setEditorLanguagePreference(applied);
+      } else if (e.inputType !== 'historyUndo' && e.inputType !== 'historyRedo') {
+        snippetLanguageUndo = null;
+      }
     });
     dom.codeInput.addEventListener('scroll', syncEditorScroll);
     dom.codeInput.addEventListener('keydown', (e) => {
@@ -2332,6 +2475,8 @@ public class BinarySearch {
       renderExplainMeta,
       showCodeView,
       loadHistoryRecord,
+      captureSnippetSource,
+      applySnippet,
       AI,
       cleanErr,
     };

@@ -34,8 +34,8 @@
       <div class="eyebrow">LOCAL LIBRARY</div>
       <div class="library-heading">
         <div>
-          <h2>讲过的代码，留在这里</h2>
-          <p>每次讲解正常完成后自动保存在这台电脑。关闭再打开，仍能找回来继续看；不需要联网，也不会上传到云端。</p>
+          <h2>讲过的代码、存下的片段，留在这里</h2>
+          <p>完整讲解会自动保存在本机，常用代码也可存成片段。关闭再打开仍能找回；不需要联网，也不会上传到云端。</p>
         </div>
         <span class="run-lang-badge">本地保存 · 关闭后仍在</span>
       </div>

@@ -29,4 +29,6 @@ contextBridge.exposeInMainWorld('api', {
   libraryHistorySave: (payload) => ipcRenderer.invoke('library:history:save', payload),
   libraryHistoryPin: (id, pinned) => ipcRenderer.invoke('library:history:pin', { id, pinned }),
   libraryHistoryDelete: (id) => ipcRenderer.invoke('library:history:delete', { id }),
+  librarySnippetList: () => ipcRenderer.invoke('library:snippet:list'),
+  librarySnippetSave: (payload) => ipcRenderer.invoke('library:snippet:save', payload),
 });
