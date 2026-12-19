@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const zlib = require('zlib');
 const http = require('http');
 const Tesseract = require('tesseract.js');
+const { parseSemver, compareSemver, installerArgs } = require('./src/lib/semver');
 
 app.setName('CodeLens');
 app.setAppUserModelId('com.codelens.app');
@@ -2674,6 +2675,10 @@ ipcMain.handle('diag:export', async (_evt, options) => {
 // ---------------------------------------------------------------------------
 const OFFICIAL_UPDATE_FEED = 'https://api.github.com/repos/zjingbo174-png/codelens/releases/latest';
 const UPDATE_TEST_ENABLED = process.env.CODELENS_D30_TEST === '1';
+// Normal controlled-feed tests stop before executing a payload. The real
+// relaunch regression opts into the same production spawn path explicitly;
+// its installer must come from our own local build and its feed is localhost.
+const UPDATE_TEST_REAL_INSTALL = UPDATE_TEST_ENABLED && process.env.CODELENS_D30_TEST_INSTALL === '1';
 const UPDATE_CHECK_TIMEOUT_MS = UPDATE_TEST_ENABLED ? 700 : 8000;
 const UPDATE_MAX_BYTES = 300 * 1024 * 1024;
 let updateState = { status: 'idle', version: '', notes: '', assetUrl: '', assetName: '', assetSha256: '', assetSize: 0, error: '', filePath: '', manualRestart: false, confirmed: false };
@@ -2702,13 +2707,6 @@ function trustedAssetUrl(raw) {
   }
   return u.protocol === 'https:' && ['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com'].includes(u.hostname);
 }
-function compareSemver(a, b) {
-  const pa = String(a || '').replace(/^v/i, '').match(/^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/);
-  const pb = String(b || '').replace(/^v/i, '').match(/^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/);
-  if (!pa || !pb) return 0;
-  for (let i = 1; i <= 3; i++) { const d = Number(pa[i]) - Number(pb[i]); if (d) return d > 0 ? 1 : -1; }
-  return 0;
-}
 async function fetchUpdateWithTimeout(url, timeout) {
   const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), timeout);
   try {
@@ -2736,7 +2734,7 @@ ipcMain.handle('updates:check', async () => {
     if (text.length > 256 * 1024) throw new Error('更新元数据过大，已拒绝读取。');
     let data; try { data = JSON.parse(text); } catch { throw new Error('更新源返回了无法识别的信息，请稍后重试。'); }
     const version = String(data.version || data.tag_name || '').trim().replace(/^v/i, '');
-    if (!/^\d+\.\d+\.\d+(?:[-+].*)?$/.test(version)) throw new Error('更新信息缺少有效的版本号。');
+    if (!parseSemver(version)) throw new Error('更新信息缺少有效的版本号。');
     const current = app.getVersion();
     if (compareSemver(version, current) <= 0) {
       updateState = { ...updateState, status: 'uptodate', version, notes: '', error: '' };
@@ -2799,17 +2797,18 @@ ipcMain.handle('updates:install', async (_evt, payload) => {
   if (opts.confirmed !== true) return { ok: false, error: '安装前需要你在应用内明确确认；应用不会静默安装或重启。', state: { ...updateState } };
   if (opts.hasUnsaved === true) return { ok: false, error: '当前代码有尚未重新解析的修改，请先保存或导出你的工作，再确认安装更新。', state: { ...updateState } };
   if (updateState.status !== 'ready' || !updateState.filePath || !fs.existsSync(updateState.filePath)) return { ok: false, error: '没有已下载并通过校验的更新包，不会安装任何内容。', state: { ...updateState } };
-  if (UPDATE_TEST_ENABLED) {
+  if (UPDATE_TEST_ENABLED && !UPDATE_TEST_REAL_INSTALL) {
     updateState = { ...updateState, status: 'installing', confirmed: true, manualRestart: true };
     return { ok: true, simulated: true, restarting: false, manualRestart: true, state: { ...updateState } };
   }
   try {
     // The user already pressed the explicit install button and confirmed a
     // second time. Hand the verified NSIS installer to Windows in silent
-    // update mode; NSIS closes the owning old instance, updates its install
-    // directory and relaunches the new version. We never write to the install
-    // directory from the app process itself.
-    const installer = spawn(updateState.filePath, ['/S'], { detached: true, stdio: 'ignore', windowsHide: true });
+    // update mode. /S installs silently; --force-run is required for the
+    // assisted NSIS installer to relaunch the GUI after that silent install.
+    // Both flags together implement the double-confirmed restart promised in
+    // the UI. We never write to the install directory from this process itself.
+    const installer = spawn(updateState.filePath, installerArgs(), { detached: true, stdio: 'ignore', windowsHide: true });
     await new Promise((resolve, reject) => {
       installer.once('spawn', resolve);
       installer.once('error', reject);
