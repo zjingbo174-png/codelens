@@ -346,6 +346,21 @@ public class BinarySearch {
     if (el) el.classList.add('line-active');
   }
 
+  // View-only location helper for the local project tools (call graph, dependencies, flow).
+  // Unlike handleCodeLineClick/jumpToLineExplain it never triggers explanation generation or
+  // switches the right-hand tab; it only marks and reveals an already-parsed source line.
+  function revealSourceLine(line) {
+    if (!state.analysis) return false;
+    const n = Number(line);
+    if (!Number.isFinite(n) || n < 1 || n > codeLineCount()) return false;
+    state.activeLine = n;
+    markActiveCodeLine(n);
+    const el = dom.codeLines && dom.codeLines.querySelector(`.code-line[data-line="${n}"]`);
+    if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center' });
+    renderExplainMeta();
+    return true;
+  }
+
   function showCodeView() {
     state.srcMode = 'view';
     switchSourceTab('paste');
@@ -2510,6 +2525,7 @@ public class BinarySearch {
       loadHistoryRecord,
       getEditorDocument,
       loadProjectFile,
+      revealSourceLine,
       captureSnippetSource,
       applySnippet,
       AI,

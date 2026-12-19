@@ -49,6 +49,34 @@
       <div class="project-file-list" id="projectFileList" role="list"></div>
       <div class="project-skipped" id="projectSkipped" hidden></div>
       <div class="project-note">切换文件时，每个文件未保存的编辑会留在本次项目会话里；关闭项目后不写回磁盘，并恢复打开项目前的单文件草稿。</div>
+      <section class="project-graph" id="projectGraphSection" aria-label="项目调用关系">
+        <div class="graph-heading">
+          <div>
+            <div class="graph-kicker">LOCAL CALL GRAPH</div>
+            <h3>函数之间，谁调用了谁</h3>
+            <p>只看当前项目已读入的 Python / JavaScript 代码；按文件、函数名和行号用本地静态规则配对，不联网、不执行代码。</p>
+          </div>
+          <span class="graph-badge">静态线索 · 非运行时证明</span>
+        </div>
+        <div class="graph-controls">
+          <button class="btn primary sm" id="projectGraphRun" type="button">分析调用关系</button>
+          <span class="graph-hint" id="projectGraphHint">只指出可能调用，不推断业务语义。</span>
+        </div>
+        <div class="graph-stale" id="projectGraphStale" hidden></div>
+        <div class="graph-summary" id="projectGraphSummary" hidden></div>
+        <div class="graph-warnings" id="projectGraphWarnings" hidden></div>
+        <div class="graph-columns" id="projectGraphColumns" hidden>
+          <div class="graph-panel">
+            <div class="graph-panel-head"><h4>函数节点</h4><span class="graph-panel-note" id="projectGraphNodeNote"></span></div>
+            <div class="graph-list" id="projectGraphNodes"></div>
+          </div>
+          <div class="graph-panel">
+            <div class="graph-panel-head"><h4>调用线索</h4><span class="graph-panel-note">点击确定目标可定位源码</span></div>
+            <div class="graph-list" id="projectGraphEdges"></div>
+          </div>
+        </div>
+        <div class="graph-empty" id="projectGraphEmpty">还没有分析。点击「分析调用关系」，查看当前项目里的函数和调用线索。</div>
+      </section>
     </div>`;
   body.appendChild(page);
 
@@ -95,6 +123,7 @@
       $('projectFileList').replaceChildren();
       $('projectSkipped').replaceChildren();
       $('projectSkipped').hidden = true;
+      document.dispatchEvent(new CustomEvent('codelens:project-rendered', { detail: { open: false, id: '', activePath: '' } }));
       return;
     }
     $('projectName').textContent = project.name;
@@ -142,6 +171,9 @@
       detail.textContent = shown + (project.skippedTotal > 5 ? '；另有 ' + (project.skippedTotal - 5) + ' 项' : '');
       skipped.appendChild(detail);
     }
+    document.dispatchEvent(new CustomEvent('codelens:project-rendered', {
+      detail: { open: !!project, id: project.id, activePath },
+    }));
   }
   function queueRender() {
     if (renderQueued) return;
@@ -260,6 +292,7 @@
     if (detail.lang) file.lang = detail.lang;
     file.dirty = file.code !== file.originalCode;
     queueRender();
+    document.dispatchEvent(new CustomEvent('codelens:project-draft-changed', { detail: { path: activePath } }));
   });
 
   window.CodeLensProject = {
@@ -283,6 +316,21 @@
     },
     close: closeProject,
     openFile,
+    // Read-only in-memory snapshot for local project tools. The live editor is synced first so
+    // unsaved session edits are analysed without ever writing them back to disk.
+    getSources() {
+      if (!project) return null;
+      if (activePath) {
+        const live = fileByPath(activePath);
+        const current = host();
+        const doc = current && typeof current.getEditorDocument === 'function' ? current.getEditorDocument() : null;
+        if (live && doc) { live.code = doc.code; live.lang = doc.lang; live.dirty = live.code !== live.originalCode; }
+      }
+      return {
+        id: project.id, name: project.name, kind: project.kind, activePath,
+        files: project.files.map((file) => ({ path: file.path, name: file.name, lang: file.lang, code: file.code, dirty: file.dirty })),
+      };
+    },
   };
   render();
 })();
