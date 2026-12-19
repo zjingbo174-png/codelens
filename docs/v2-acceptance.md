@@ -259,3 +259,94 @@ Verified: no-key local explanation, 4 steps, prev/next, individual fold, fold al
 - 当前讲解内历史不自动截断：轮次越多，后续请求越长。D3 接受这一边界；上下文窗口预算、历史滚动压缩或会话外持久化应作为独立增量设计并验收。
 - 无 Key 的本地回答仍是确定性的步骤依据回显，不会真正进行语义追问；只有配置模型后的 AI 路径使用历史上下文。本地轮次在界面保留，若随后配置模型，会作为历史 assistant 消息一并发送。
 - 假服务与可控迟到桩只验证客户端协议、状态与隔离，不证明真实模型的答案质量；本轮未使用真实 Key、公网模型或打包安装器。
+
+# Day 4 验收记录：真实运行主路径
+
+## 1. 交付范围与明确规则
+
+1. **从界面真正运行**：右侧新增“运行”页；对当前编辑器代码与输入的标准输入，点击“运行代码”后由主进程启动真实的本地进程。结果只能来自子进程的退出信息与输出，不调用 AI、不生成模拟结果。
+2. **语言范围**：本增量支持 Python 3 与 JavaScript。JavaScript 使用 Electron 自带的 Node.js 运行时文件执行；Python 依次检测 `python`、`py -3`、`python3` 的真实版本。运行页显示当前语言与实际检测到的运行时版本；Java 等其它语言明确提示仅支持 Python / JavaScript，不启动进程。
+3. **标准输入**：提供可编辑、可一键清空的多行输入框；内容以 UTF-8 一次传入子进程，Python 可用 `input()` 或 `sys.stdin`，JavaScript 可用 `readline` 或 `fs.readFileSync(0, 'utf8')`。本次不是交互式终端。
+4. **输出与退出状态**：标准输出（stdout）与标准错误（stderr）分栏显示，即使退出码为 0，stderr 内容也留在错误栏。可用的输出通道给出真实退出码；退出码非 0（包括语法错误）标为失败，已有输出仍保留。没有内容的通道显示明确占位。
+5. **运行不修改代码**：提交的是当前代码快照与输入快照；运行本身不重写编辑器文本、不重新解析、不改变当前讲解或步骤。结果卡片显示实际运行时、版本与耗时；运行时检测或启动失败时显示可见错误。
+6. **信任边界**：渲染进程只能提交 `language`、`code`、`input`；不能指定命令、参数、工作目录或文件路径。主进程校验类型与语言，用系统临时目录中的独立源码文件执行，不通过 shell 拼接命令。
+7. **本日不宣称完成 D5**：主进程已保留空代码、代码/输入大小、不可用运行时和 8 秒超时的校验骨架，作为后续边界的起点；D4 的验收证据只覆盖主路径、非零退出、语法错误和不支持语言，不把超时终止、截断提示、并发作废或旧结果隔离算作已验收。
+
+## 2. 实现位置
+
+- `main.js`：新增运行区，Python 运行时检测、独立临时目录、真实 `spawn` 执行、UTF-8 stdin 写入、stdout/stderr 分块收集、退出码/信号与耗时封装；注册 `run:info` 与 `run:execute`，后者固定白名单语言并拒绝其它提交内容。
+- `preload.js`：只向页面暴露 `api.runInfo()` 与 `api.runExecute(payload)` 两个桥接方法。
+- `src/index.html`：新增运行标签页与运行页结构（当前语言/运行时徽标、stdin、运行按钮与状态、stdout/stderr 两张输出卡、空态与提示区）。
+- `src/v2.js`：新增运行页状态机、语言/运行时身份、按钮锁定、真实 IPC 结果渲染、退出状态、不支持语言提示与空输出占位；与 D1–D3 的步骤、会话模块互不共享可写数据。
+- `src/styles.css`：只追加运行页的深色主题样式，覆盖输入区、运行态/成功/失败/不可用状态、两张输出卡与错误提示；窄窗口输出卡改为纵向排列。
+- `scripts/test-v2-day4.js`：隔离 Electron 用户目录的真实端到端验收脚本，实际启动 Node.js 与 Python 子进程，不访问外网、不读取真实 Key。
+- `docs/v2-day4-run.png`：真实 Electron 中 JavaScript 读取 stdin、排序打印，并同时产生 stdout 与 stderr 的验收截图。
+- `docs/v2-acceptance.md`、`docs/v2-incremental-plan.md`：记录 D4 证据、边界与阶段状态。
+
+## 3. 验收方式与环境
+
+- Windows；Electron 45.6.1（应用运行环境）；验收时主进程检测到 **Python 3.14.6** 与 Electron 内置 **Node.js 24.23.0**。测试进程自身 Node 版本不影响被测 Electron 内的运行结果。
+- `scripts/test-v2-day4.js` 用单独的 `--user-data-dir` 启动被测应用，环境变量 `CODELENS_DISABLE_AI=1`，测试断言启动时没有 API Key；不启动假 AI 服务。
+- 测试通过真实界面点击“运行”页与“运行代码”按钮，示例代码读取 stdin 后由真实 Python/Node 进程计算并输出；不是直接调用 fixture 伪造面板内容。只有“不支持语言”额外直调了 `window.api.runExecute`，以验证主进程边界。
+- 测试正文中的 Python 结果在 Windows 上保留真实 `CRLF`；断言跨平台比较时仅把 `CRLF` 归一化为 `LF`，不改写页面中的原始输出。
+
+命令：
+
+```powershell
+node --check main.js
+node --check preload.js
+node --check src/v2.js
+node --check scripts/test-v2-day4.js
+$env:CODELENS_D4_SCREENSHOT='docs/v2-day4-run.png'
+node scripts/test-v2-day4.js
+# 当前有效回归：Day 1 与覆盖 D2 单步能力的 Day 3
+node scripts/test-v2-day1.js
+node scripts/test-v2-day3.js
+```
+
+## 4. 最终验收结果
+
+候选工作树实际运行结果：
+
+```text
+[evidence] screenshot: C:\Users\zhangjingbo\AppData\Local\Temp\codelens-d4-build\docs\v2-day4-run.png
+[pass] Day 4 real execution: Node.js 24.23.0 + Python 3.14.6; stdin/stdout/stderr, exit 0/1/7, syntax failure, unsupported language, editor unchanged
+```
+
+同一候选工作树回归结果：
+
+```text
+Day 1 smoke test PASSED
+Verified: no-key local explanation, 4 steps, prev/next, individual fold, fold all, auto-expand, boundary disable, reverse source-line jump, Alt+Arrow navigation, no page/console errors.
+
+[pass] Day 3 scoped multi-turn QA: local quick ask, AI context carry, clear resets context, per-step history isolation, late reply after switch/stop/clear/rerender, error recovery, reload; fake requests=12
+```
+
+覆盖的证据：
+
+| 验收项 | 实际断言/结果 |
+|---|---|
+| 运行时身份真实 | `run:info` 返回 `supported=['python','javascript']`，Python `available=true`、版本 `3.14.6`；JavaScript 版本为 Electron 内置 `24.23.0`。打开运行页后显示 Python 与真实版本；切换为 JavaScript 后显示 JavaScript 与 Node.js 版本 |
+| 初始态与空态 | 运行页初始空闲、按钮“运行代码”可用、结果不可见、空态可见；状态文案为“尚未运行”，无错误与结果元数据 |
+| JavaScript 真实成功 | 代码在 Node 进程内读 stdin `5 1 3`，排序为 `1,3,5`，打印中文前缀与 `Node v24.23.0`；退出码 0、状态“运行完成 · 退出码 0”；stdout、stderr 两卡均可见，元数据含 `Node.js · 24.23.0` 与耗时（截图这一轮为 67 ms） |
+| 成功时 stderr 不混入 stdout | 同一 JavaScript 代码向 `console.error` 写入“JS警告通道：这是一条标准错误”。它完整出现在 stderr 卡，stdout 精确等于两条计算/版本输出，不含警告；界面仍按退出码 0 标为成功，没有把非空 stderr 当作失败，也没有合并频道 |
+| Python 真实成功与 UTF-8 stdin | 显式/自动识别为 Python，stdin 为“码镜”和数字 `3 1 2`；Python 输出中文“你好，码镜：3,2,1”与真实解释器版本 `Python 3.14.6`；生成的真实 stdout 为 Windows CRLF，退出码 0，stderr 显示“（没有标准错误）”占位；元数据与身份均切换到 Python 3.14.6 |
+| 清空 stdin | 点击“清空输入”后输入框确实为空；随后运行的 Python 错误样例不依赖任何旧输入 |
+| Python 运行失败与退出码 | 简短错误样例显式选择 Python（自动启发式将它识别为纯文本，不能误测成 Python）；代码先打印“执行前的真实输出”，再触发 `ValueError('D4真实错误')`。结果状态为失败、“运行结束 · 退出码 1”，stdout 精确保留执行前输出；stderr 含真实 `Traceback` 与 `ValueError: D4真实错误`，不包含 stdout 文本；stdout 不含 Traceback；两张输出卡仍可见 |
+| JavaScript 自定义非零退出 | 代码分别写 stdout/stderr 后调用 `process.exit(7)`；状态“运行结束 · 退出码 7”，两频道各自精确匹配，不丢失退出前输出 |
+| 语法错误可见 | `const broken = ;` 由 Node 直接报告语法错误：失败且退出码 1，stdout 只有空占位，stderr 含 `SyntaxError`；界面不虚构执行步骤或成功输出 |
+| 不支持语言不执行 | Java 结构被识别为 Java，运行页显示仅支持 Python 和 JavaScript 的警告，旧输出不可见；点击运行仍不产生输出/运行时元数据。直调 `run:execute({language:'java',...})` 返回 `ok=false, code='UNSUPPORTED_LANGUAGE'`，没有 stdout/stderr 字段 |
+| 运行不改编辑器 | JavaScript 成功（对比运行前代码哈希）、Python 成功、Python 失败、JavaScript 语法错误、不支持语言等阶段，应用的 `state.code` 与编辑器 textarea 值均保持原样；窗口语言标签也随当前代码真实变化 |
+| 控制台健康与隔离 | 全流程 `Runtime.exceptionThrown=0`、`console.error/assert=0`；没有真实 API Key 或外网请求；主进程日志无未捕获异常；每次测试使用独立临时用户目录 |
+
+界面证据见 `docs/v2-day4-run.png`：左侧是实际执行的 JavaScript 读取 stdin 样例，右上运行页显示 JavaScript / Node.js 24.23.0 徽标与 8 秒边界前完成的真实结果；中部状态“运行完成 · 退出码 0”，下方左侧为真实 stdout，右侧独立显示红色 stderr 警告；输入框保留 `5 1 3`，结果显示真实耗时。
+
+## 5. 本轮修复记录与下一增量边界
+
+- 验收中统一了渲染层与主进程的“不支持语言”提示措辞：目前仅支持 Python 和 JavaScript；测试同时断言主动提示与点击后主进程拒绝两条路径。
+- 在切换代码语言后，点击运行前刷新语言/运行时身份；执行开始与结果元数据都取当次真实语言，修复了 JavaScript 运行成功后切换为 Python 时身份标签可能滞留的问题，并由 JavaScript → Python 序列覆盖。
+- 测试最初试图让自动识别处理只有两行的 Python 错误样例，检测器如实返回纯文本；测试改为像用户一样在语言下拉框显式选择 Python，而不是放宽或伪造识别结果。D4 没有修改语言检测器。
+- `scripts/test-v2-day2.js` 是已被 D3 取代的旧契约脚本（要求回答后输入仍保留），当前失败于该已知语义差异；D2 的单步本地/AI 流式、停止与错误能力由 D3 当前脚本按多轮规则重新覆盖。D4 未把该旧脚本作为回归通过项，也未删除其历史证据。
+- **尚未验收、留给 D5**：8 秒超时确实杀掉并回收整个进程树、输出上限与截断标识、空代码/过大输入的用户终态、不可用运行时、并发运行/取消、改变代码/文件或重新进入应用后旧结果的清除与隔离。当前结果卡只存在于内存，不写历史、不跨刷新恢复。
+- JavaScript 使用随应用分发的 Electron 内置 Node，不读取用户另行安装的 Node 版本；Python 只做固定候选探测，不提供自定义解释器路径。需要交互式输入的代码只能一次提供全部 stdin，不适合无限等待输入的交互程序。
+- 运行临时目录在子进程闭合后尽力清理；未在打包安装器、干净机器或 Linux/macOS 上验证，也未进行真实恶意代码沙箱隔离。运行仍属于本机可信学习代码的本地执行，不是安全沙箱。

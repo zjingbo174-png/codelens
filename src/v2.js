@@ -2,6 +2,7 @@
  * Day 1：执行流程的步骤导航、折叠与源码反向定位。
  * Day 2：当前步骤的单次问答（本地回答 / AI 流式回答、停止与可见错误）。
  * Day 3：按步骤保存在内存中的多轮对话、快捷提问与清空；切换步骤作废在途请求。
+ * Day 4：真实运行主路径（本地 Python / JavaScript、stdin、stdout/stderr 与退出码）。
  * 其它 v2 能力由后续增量逐日接入，避免把未验收的半成品混入本文件。
  */
 (function () {
@@ -41,6 +42,11 @@
 
   const QA_QUICK_QUESTIONS = ['这一步在做什么？', '为什么要这样写？', '如果删掉会怎样？'];
   const QA_LIMIT_NOTE = '会话仅保存在本次讲解的内存中；切换步骤各自保留，重新讲解或刷新页面后清空。';
+
+  // Day 4：运行面板只提交当前代码、语言与 stdin；真实进程由主进程启动。
+  const runEl = {};
+  const run = { busy: false, seq: 0, status: 'idle', info: null, infoPromise: null };
+  const RUN_LANGUAGES = ['python', 'javascript'];
 
   function steps() {
     if (!host || typeof host.flowStepElements !== 'function') return [];
@@ -757,6 +763,205 @@
     move(event.key === 'ArrowDown' ? 1 : -1);
   }
 
+  // -----------------------------------------------------------------------
+  // Day 4：真实运行
+  // -----------------------------------------------------------------------
+  function runLanguage() {
+    const s = host && host.state ? host.state : null;
+    if (!s) return 'plaintext';
+    let id = s.lang;
+    if (!id || id === 'auto') {
+      try {
+        id = window.CodeLensLang ? window.CodeLensLang.detect(s.code || '').id : 'plaintext';
+      } catch {
+        id = 'plaintext';
+      }
+    }
+    return id || 'plaintext';
+  }
+
+  function runLanguageName(id) {
+    try {
+      const meta = window.CodeLensLang && window.CodeLensLang.langMeta(id);
+      return meta && meta.name ? meta.name : id;
+    } catch {
+      return id;
+    }
+  }
+
+  function setRunStatus(status, text) {
+    if (!runEl.state) return;
+    run.status = status;
+    runEl.state.dataset.state = status;
+    runEl.stateText.textContent = text;
+  }
+
+  function hideRunFeedback() {
+    if (runEl.message) runEl.message.hidden = true;
+    if (runEl.results) runEl.results.hidden = true;
+    if (runEl.empty) runEl.empty.hidden = false;
+    if (runEl.meta) runEl.meta.hidden = true;
+  }
+
+  function showRunMessage(text, kind) {
+    if (!runEl.message) return;
+    runEl.message.textContent = text;
+    runEl.message.dataset.kind = kind || 'error';
+    runEl.message.hidden = false;
+  }
+
+  function renderRunIdentity() {
+    if (!runEl.langPill) return;
+    const id = runLanguage();
+    const name = runLanguageName(id);
+    runEl.langPill.textContent = name;
+    runEl.langPill.dataset.supported = RUN_LANGUAGES.includes(id) ? 'true' : 'false';
+    if (!RUN_LANGUAGES.includes(id)) {
+      runEl.runtimePill.textContent = '仅支持 Python / JavaScript';
+      return;
+    }
+    if (!run.info || !run.info.runtimes) {
+      runEl.runtimePill.textContent = '检测本地运行时…';
+      return;
+    }
+    const rt = run.info.runtimes[id];
+    if (!rt || !rt.available) {
+      runEl.runtimePill.textContent = id === 'python' ? '未检测到 Python 3' : '运行时不可用';
+    } else {
+      runEl.runtimePill.textContent = id === 'python' ? 'Python ' + rt.version : 'Node.js ' + rt.version;
+    }
+  }
+
+  function loadRunInfo() {
+    if (run.info) return;
+    if (run.infoPromise) return;
+    if (!window.api || typeof window.api.runInfo !== 'function') {
+      runEl.runtimePill.textContent = '运行服务不可用';
+      return;
+    }
+    run.infoPromise = window.api.runInfo()
+      .then((info) => { run.info = info; })
+      .catch(() => {})
+      .then(() => { run.infoPromise = null; renderRunIdentity(); });
+  }
+
+  // 打开运行页或切换语言时，对不支持的语言先给出明确说明；真正执行仍由主进程校验。
+  function syncRunOnOpen() {
+    renderRunIdentity();
+    if (run.busy) return;
+    const id = runLanguage();
+    if (!RUN_LANGUAGES.includes(id)) {
+      hideRunFeedback();
+      setRunStatus('unavailable', '当前语言暂不支持真实运行');
+      showRunMessage('当前语言是 ' + runLanguageName(id) + '。本地真实运行目前仅支持 Python 和 JavaScript；代码仍可使用讲解、追问与调试演示。', 'warn');
+    } else if (run.status === 'unavailable') {
+      hideRunFeedback();
+      setRunStatus('idle', '尚未运行');
+    }
+  }
+
+  function formatRunDuration(ms) {
+    const n = Number(ms);
+    if (!Number.isFinite(n)) return '';
+    return n < 1000 ? n + ' ms' : (n / 1000).toFixed(2) + ' s';
+  }
+
+  async function executeRun() {
+    if (run.busy || !host || !host.state) return;
+    const id = runLanguage();
+    const code = host.state.code || '';
+    const input = runEl.stdin ? runEl.stdin.value : '';
+    renderRunIdentity();
+    run.busy = true;
+    const seq = ++run.seq;
+    runEl.btn.disabled = true;
+    runEl.btnText.textContent = '运行中…';
+    setRunStatus('running', '正在本地运行…');
+    hideRunFeedback();
+    runEl.empty.hidden = true;
+    try {
+      let result;
+      try {
+        result = await window.api.runExecute({ language: id, code, input });
+      } catch (err) {
+        if (seq !== run.seq) return;
+        setRunStatus('error', '运行请求失败');
+        showRunMessage('无法连接本地运行服务：' + (err && err.message ? err.message : '未知错误'));
+        return;
+      }
+      if (seq !== run.seq) return;
+      if (!result || !result.ok) {
+        const codeName = result && result.code ? result.code : '';
+        const unavailable = codeName === 'UNSUPPORTED_LANGUAGE' || codeName === 'RUNTIME_UNAVAILABLE';
+        setRunStatus(unavailable ? 'unavailable' : 'error', unavailable ? '暂时无法运行' : '运行未开始');
+        showRunMessage((result && result.message) || '运行失败，请稍后重试。');
+        return;
+      }
+      runEl.results.hidden = false;
+      runEl.empty.hidden = true;
+      runEl.message.hidden = true;
+      const hasStdout = typeof result.stdout === 'string' && result.stdout.length > 0;
+      const hasStderr = typeof result.stderr === 'string' && result.stderr.length > 0;
+      runEl.stdout.textContent = hasStdout ? result.stdout : '（没有标准输出）';
+      runEl.stdout.classList.toggle('is-placeholder', !hasStdout);
+      runEl.stderr.textContent = hasStderr ? result.stderr : '（没有标准错误）';
+      runEl.stderr.classList.toggle('is-placeholder', !hasStderr);
+      runEl.stderrCard.classList.toggle('has-content', hasStderr);
+      const exitCode = Number.isInteger(result.exitCode) ? result.exitCode : -1;
+      const success = exitCode === 0;
+      setRunStatus(success ? 'success' : 'error', success ? '运行完成 · 退出码 0' : '运行结束 · 退出码 ' + exitCode);
+      const rt = result.runtime || {};
+      runEl.meta.textContent = [rt.label, rt.version, formatRunDuration(result.durationMs)].filter(Boolean).join(' · ');
+      runEl.meta.hidden = false;
+    } finally {
+      if (seq === run.seq) {
+        run.busy = false;
+        runEl.btn.disabled = false;
+        runEl.btnText.textContent = '运行代码';
+      }
+    }
+  }
+
+  function bindRun() {
+    runEl.tab = document.getElementById('tab-run');
+    runEl.btn = document.getElementById('btnRunCode');
+    runEl.btnText = document.getElementById('runBtnText');
+    runEl.state = document.getElementById('runState');
+    runEl.stateText = document.getElementById('runStateText');
+    runEl.meta = document.getElementById('runMeta');
+    runEl.message = document.getElementById('runMessage');
+    runEl.empty = document.getElementById('runEmpty');
+    runEl.results = document.getElementById('runResults');
+    runEl.stdout = document.getElementById('runStdout');
+    runEl.stderr = document.getElementById('runStderr');
+    runEl.stderrCard = document.getElementById('runStderrCard');
+    runEl.langPill = document.getElementById('runLangPill');
+    runEl.runtimePill = document.getElementById('runRuntimePill');
+    runEl.stdin = document.getElementById('runStdin');
+    if (!runEl.btn) return;
+    runEl.btn.addEventListener('click', executeRun);
+    const clear = document.getElementById('btnRunClearInput');
+    if (clear) clear.addEventListener('click', () => { runEl.stdin.value = ''; runEl.stdin.focus(); });
+    const tabs = document.getElementById('rightTabs');
+    if (tabs) {
+      tabs.addEventListener('click', (event) => {
+        const target = event.target && event.target.closest ? event.target.closest('.tab[data-tab="run"]') : null;
+        if (!target) return;
+        setTimeout(syncRunOnOpen, 0);
+      });
+    }
+    const codeInput = document.getElementById('codeInput');
+    if (codeInput) {
+      codeInput.addEventListener('input', () => {
+        if (!host || !host.state || host.state.activeTab !== 'run' || run.busy) return;
+        renderRunIdentity();
+        if (!RUN_LANGUAGES.includes(runLanguage())) syncRunOnOpen();
+      });
+    }
+    renderRunIdentity();
+    loadRunInfo();
+  }
+
   function bind() {
     if (el.prev) el.prev.addEventListener('click', () => move(-1));
     if (el.next) el.next.addEventListener('click', () => move(1));
@@ -798,6 +1003,7 @@
     host = nextHost;
     if (initialized) {
       onExplainRender();
+      renderRunIdentity();
       return;
     }
     initialized = true;
@@ -808,6 +1014,7 @@
     el.label = document.getElementById('stepNavLabel');
     el.content = document.getElementById('explainContent');
     bind();
+    bindRun();
     onExplainRender();
   }
 

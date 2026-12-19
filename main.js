@@ -4,7 +4,7 @@ const { app, BrowserWindow, ipcMain, net, dialog, shell, safeStorage, clipboard 
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const crypto = require('crypto');
 const http = require('http');
 const Tesseract = require('tesseract.js');
@@ -444,8 +444,216 @@ function runOcr(imagePath) {
 }
 
 // ---------------------------------------------------------------------------
+// Local code execution (Day 4)
+// 主进程是唯一的执行入口；渲染进程只能提交「语言 + 代码 + stdin」，
+// 不能指定可执行文件、参数、工作目录或文件路径。
+// ---------------------------------------------------------------------------
+const RUN_MAX_CODE_CHARS = 200000;
+const RUN_MAX_INPUT_CHARS = 100000;
+const RUN_HARD_TIMEOUT_MS = 8000;
+const RUN_SUPPORTED = ['python', 'javascript'];
+let pythonRuntimePromise = null;
+
+function execFileCapture(command, args, options) {
+  return new Promise((resolve, reject) => {
+    execFile(
+      command,
+      args,
+      Object.assign({ windowsHide: true, timeout: 3000, maxBuffer: 1024 * 1024 }, options || {}),
+      (err, stdout, stderr) => {
+        if (err) reject(err);
+        else resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
+      }
+    );
+  });
+}
+
+function detectPythonRuntime() {
+  if (pythonRuntimePromise) return pythonRuntimePromise;
+  pythonRuntimePromise = (async () => {
+    const candidates = [
+      { command: 'python', prefixArgs: [] },
+      { command: 'py', prefixArgs: ['-3'] },
+      { command: 'python3', prefixArgs: [] },
+    ];
+    for (const candidate of candidates) {
+      try {
+        const { stdout, stderr } = await execFileCapture(candidate.command, candidate.prefixArgs.concat('--version'));
+        const text = (stdout + ' ' + stderr).trim();
+        const match = /Python\s+(\d+)\.(\d+)(?:\.(\d+))?/i.exec(text);
+        if (match && Number(match[1]) === 3) {
+          return {
+            command: candidate.command,
+            prefixArgs: candidate.prefixArgs,
+            version: `${match[1]}.${match[2]}${match[3] ? '.' + match[3] : ''}`,
+          };
+        }
+      } catch {
+        // 尝试下一个候选；缺少运行时不是异常页面，而是明确的不可用状态。
+      }
+    }
+    return null;
+  })();
+  return pythonRuntimePromise;
+}
+
+function terminateRunProcess(child) {
+  if (!child || !child.pid) return;
+  if (process.platform === 'win32') {
+    try {
+      execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
+    } catch {
+      try { child.kill(); } catch {}
+    }
+  } else {
+    try { child.kill('SIGKILL'); } catch {}
+  }
+}
+
+function cleanupRunDir(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 80 });
+  } catch {
+    // 临时目录清理失败不能掩盖执行结果。
+  }
+}
+
+async function runUserCode(payload) {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  if (typeof p.language !== 'string' || typeof p.code !== 'string') {
+    return { ok: false, code: 'INVALID_REQUEST', message: '运行请求无效：缺少语言或代码。' };
+  }
+  if (!RUN_SUPPORTED.includes(p.language)) {
+    return {
+      ok: false,
+      code: 'UNSUPPORTED_LANGUAGE',
+      message: '当前语言暂不支持真实运行。目前仅支持 Python 和 JavaScript；仍可使用讲解与调试演示。',
+    };
+  }
+  if (!p.code.trim()) {
+    return { ok: false, code: 'EMPTY_CODE', message: '编辑器里还没有可运行的代码。' };
+  }
+  if (p.code.length > RUN_MAX_CODE_CHARS) {
+    return { ok: false, code: 'CODE_TOO_LARGE', message: '代码太长，暂时无法真实运行。' };
+  }
+  const input = p.input == null ? '' : p.input;
+  if (typeof input !== 'string') {
+    return { ok: false, code: 'INVALID_REQUEST', message: '标准输入必须是文本。' };
+  }
+  if (input.length > RUN_MAX_INPUT_CHARS) {
+    return { ok: false, code: 'INPUT_TOO_LARGE', message: '标准输入太长，请缩减后再运行。' };
+  }
+
+  let runtime;
+  if (p.language === 'python') {
+    const python = await detectPythonRuntime();
+    if (!python) {
+      return {
+        ok: false,
+        code: 'RUNTIME_UNAVAILABLE',
+        message: '未检测到本地 Python 3 运行时。请安装 Python 3 后重试；本次没有执行代码。',
+      };
+    }
+    runtime = {
+      label: 'Python',
+      version: python.version,
+      command: python.command,
+      prefixArgs: python.prefixArgs,
+      extension: '.py',
+    };
+  } else {
+    runtime = {
+      label: 'Node.js',
+      version: process.versions.node,
+      command: process.execPath,
+      prefixArgs: [],
+      extension: '.js',
+    };
+  }
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codelens-run-'));
+  const sourceFile = path.join(dir, 'main' + runtime.extension);
+  try {
+    fs.writeFileSync(sourceFile, p.code, 'utf8');
+    const args = p.language === 'python'
+      ? runtime.prefixArgs.concat(['-I', '-u', '-X', 'utf8', sourceFile])
+      : runtime.prefixArgs.concat([sourceFile]);
+    const env = Object.assign({}, process.env, p.language === 'python'
+      ? { PYTHONDONTWRITEBYTECODE: '1', PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
+      : { ELECTRON_RUN_AS_NODE: '1' });
+    const startedAt = Date.now();
+    return await new Promise((resolve) => {
+      let settled = false;
+      let timedOut = false;
+      let timer = null;
+      let child = null;
+      const stdoutChunks = [];
+      const stderrChunks = [];
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        cleanupRunDir(dir);
+        resolve(result);
+      };
+      try {
+        child = spawn(runtime.command, args, {
+          cwd: dir,
+          env,
+          windowsHide: true,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+      } catch (err) {
+        finish({ ok: false, code: 'RUN_FAILED', message: '无法启动本地运行时：' + (err && err.message ? err.message : '未知错误') });
+        return;
+      }
+      child.stdout.on('data', (chunk) => stdoutChunks.push(Buffer.from(chunk)));
+      child.stderr.on('data', (chunk) => stderrChunks.push(Buffer.from(chunk)));
+      child.stdin.on('error', () => {});
+      child.on('error', (err) => {
+        finish({ ok: false, code: 'RUN_FAILED', message: '无法启动本地运行时：' + (err && err.message ? err.message : '未知错误') });
+      });
+      child.on('close', (exitCode, signal) => {
+        const stdout = Buffer.concat(stdoutChunks).toString('utf8');
+        const stderr = Buffer.concat(stderrChunks).toString('utf8');
+        const base = {
+          runtime: { language: p.language, label: runtime.label, version: runtime.version },
+          durationMs: Date.now() - startedAt,
+        };
+        if (timedOut) {
+          finish(Object.assign(base, { ok: false, code: 'TIMEOUT', message: '运行超时，已终止本地进程。', stdout, stderr }));
+          return;
+        }
+        finish(Object.assign(base, { ok: true, exitCode: typeof exitCode === 'number' ? exitCode : -1, signal: signal || '', stdout, stderr }));
+      });
+      timer = setTimeout(() => {
+        timedOut = true;
+        terminateRunProcess(child);
+      }, RUN_HARD_TIMEOUT_MS);
+      try { child.stdin.end(input, 'utf8'); } catch {}
+    });
+  } catch (err) {
+    cleanupRunDir(dir);
+    return { ok: false, code: 'RUN_FAILED', message: '运行准备失败：' + (err && err.message ? err.message : '未知错误') };
+  }
+}
+
+// ---------------------------------------------------------------------------
 // IPC
 // ---------------------------------------------------------------------------
+ipcMain.handle('run:info', async () => {
+  const python = await detectPythonRuntime();
+  return {
+    supported: RUN_SUPPORTED.slice(),
+    runtimes: {
+      python: python ? { available: true, version: python.version } : { available: false, version: '' },
+      javascript: { available: true, version: process.versions.node },
+    },
+  };
+});
+
+ipcMain.handle('run:execute', async (_evt, payload) => runUserCode(payload));
+
 ipcMain.handle('config:get', () => publicConfig());
 
 ipcMain.handle('config:save', (_evt, payload) => {

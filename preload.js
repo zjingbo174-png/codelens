@@ -19,4 +19,6 @@ contextBridge.exposeInMainWorld('api', {
   saveFile: (payload) => ipcRenderer.invoke('file:save', payload),
   openExternal: (url) => ipcRenderer.invoke('shell:open', url),
   appInfo: () => ipcRenderer.invoke('app:info'),
+  runInfo: () => ipcRenderer.invoke('run:info'),
+  runExecute: (payload) => ipcRenderer.invoke('run:execute', payload),
 });
