@@ -25,4 +25,6 @@ contextBridge.exposeInMainWorld('api', {
   runPythonTrace: (payload) => ipcRenderer.invoke('trace:python', payload),
   runJavaScriptTrace: (payload) => ipcRenderer.invoke('trace:javascript', payload),
   runLocalTests: (payload) => ipcRenderer.invoke('test:run', payload),
+  libraryHistoryList: () => ipcRenderer.invoke('library:history:list'),
+  libraryHistorySave: (payload) => ipcRenderer.invoke('library:history:save', payload),
 });

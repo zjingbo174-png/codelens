@@ -909,6 +909,11 @@ public class BinarySearch {
     dom.explainMeta.innerHTML = `<span class="pill level">${level.icon} ${level.name}</span><span class="pill">${esc(target)}</span><span class="pill">${aiLabel}</span>${loc}${streaming}`;
   }
 
+  function notifyExplainCompleted(snapshot) {
+    if (!snapshot || !String(snapshot.content || '').trim()) return;
+    document.dispatchEvent(new CustomEvent('codelens:explain-completed', { detail: snapshot }));
+  }
+
   async function generateExplain(target, opts) {
     const options = opts || {};
     if (!state.analysis) {
@@ -925,6 +930,16 @@ public class BinarySearch {
     const t = target || state.explain.target || 'overall';
     state.explain.target = state.analysis.modules.some((m) => m.id === t) ? t : 'overall';
     renderExplainTargets();
+    // History belongs to the document and explanation that were requested,
+    // not whatever the editor contains when a late stream happens to end.
+    const completedSnapshot = {
+      code: state.code,
+      lang: state.lang,
+      level: state.level,
+      target: state.explain.target,
+      ai: false,
+      content: '',
+    };
     const key = explainCacheKey(state.explain.target);
     if (!options.force && state.explain.cache.has(key)) {
       const hit = state.explain.cache.get(key);
@@ -943,6 +958,7 @@ public class BinarySearch {
       state.explain.status = 'idle';
       state.explain.cache.set(key, { content: state.explain.content, ai: false });
       renderExplain();
+      notifyExplainCompleted({ ...completedSnapshot, ai: false, content: state.explain.content });
       return;
     }
 
@@ -986,6 +1002,7 @@ public class BinarySearch {
       state.explain.requestId = null;
       state.explain.cache.set(key, { content: state.explain.content, ai: true });
       renderExplain();
+      notifyExplainCompleted({ ...completedSnapshot, ai: true, content: state.explain.content });
     } catch (err) {
       if (explainPaintTimer) { clearTimeout(explainPaintTimer); explainPaintTimer = null; }
       if (err && (err.code === 'ABORTED' || /已取消/.test(err.message))) {
@@ -1790,6 +1807,53 @@ public class BinarySearch {
     return true;
   }
 
+  async function loadHistoryRecord(record) {
+    if (!record || typeof record.code !== 'string' || !record.code.trim()) {
+      return { ok: false, error: '这份历史记录没有可加载的代码' };
+    }
+    if (!record.explanation || typeof record.explanation.content !== 'string' || !record.explanation.content.trim()) {
+      return { ok: false, error: '这份历史记录没有完整讲解' };
+    }
+    if (state.busy) return { ok: false, error: '当前正在解析代码，请稍后再载入历史记录' };
+    state.runId += 1;
+    if (state.explain.requestId) AI.abort(state.explain.requestId);
+    pauseDebug();
+    state.code = record.code;
+    state.lang = typeof record.lang === 'string' && record.lang ? record.lang : 'auto';
+    dom.codeInput.value = state.code;
+    dom.langSelect.value = state.lang;
+    state.analysis = A.analyze(state.code, state.lang);
+    state.analysisStale = false;
+    state.codeHash = hash(state.code);
+    const first = state.analysis.modules.find((m) => m.kind !== 'class') || state.analysis.modules[0];
+    state.selectedModuleId = first ? first.id : null;
+    const target = state.analysis.modules.some((m) => m.id === record.target) ? record.target : 'overall';
+    state.explain = {
+      target,
+      content: record.explanation.content,
+      status: 'idle',
+      requestId: null,
+      ai: !!record.explanation.ai,
+      cache: new Map(),
+      seq: 0,
+    };
+    state.trace = { target: 'overall', data: null, index: 0, playing: false, timer: null, speed: state.trace.speed || 1, sourceMode: state.trace.sourceMode || 'auto', status: 'idle', cache: new Map(), hint: '', error: '', reqSeq: 0 };
+    state.activeLine = 0;
+    state.pendingExplainLine = 0;
+    if (record.level && AI.LEVELS && AI.LEVELS[record.level]) {
+      state.level = record.level;
+      $$('#levelPicker button').forEach((b) => b.classList.toggle('active', b.dataset.level === state.level));
+    }
+    updateLangPill();
+    updateEditorNow();
+    showCodeView();
+    renderAll();
+    setTab('explain');
+    saveDoc();
+    notifyDocumentChanged();
+    return { ok: true };
+  }
+
   // -------------------------------------------------------------------------
   // 标签页
   // -------------------------------------------------------------------------
@@ -2265,6 +2329,7 @@ public class BinarySearch {
       renderExplain,
       renderExplainMeta,
       showCodeView,
+      loadHistoryRecord,
       AI,
       cleanErr,
     };

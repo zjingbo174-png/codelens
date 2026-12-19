@@ -17,6 +17,94 @@ const controllers = new Map();
 let mainWindow = null;
 
 // ---------------------------------------------------------------------------
+// Local library (history and snippets; never leaves this device unless the
+// user explicitly inserts text back into the editor and asks AI about it).
+// ---------------------------------------------------------------------------
+const LIBRARY_MAX_TEXT = 500000;
+function libraryFilePath() {
+  return path.join(app.getPath('userData'), 'library.json');
+}
+function emptyLibrary() {
+  return { version: 1, histories: [], snippets: [] };
+}
+function readLibraryFile() {
+  try {
+    if (!fs.existsSync(libraryFilePath())) return emptyLibrary();
+    const parsed = JSON.parse(fs.readFileSync(libraryFilePath(), 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('bad root');
+    return {
+      version: 1,
+      histories: Array.isArray(parsed.histories) ? parsed.histories : [],
+      snippets: Array.isArray(parsed.snippets) ? parsed.snippets : [],
+    };
+  } catch (err) {
+    // D14 will surface corrupt records with quarantine details. Keep this
+    // first read from destroying the only copy: start in memory, do not write
+    // until the user explicitly saves again.
+    return emptyLibrary();
+  }
+}
+function writeLibraryFile(data) {
+  const target = libraryFilePath();
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const tmp = target + '.' + process.pid + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+  fs.renameSync(tmp, target);
+}
+function libraryTitle(code) {
+  const first = String(code || '').split(/\r?\n/).map((line) => line.trim()).find((line) => line && !/^(\/\/|#|\/\*|\*|--)/.test(line));
+  return (first || '未命名代码').slice(0, 64);
+}
+function validateHistoryPayload(payload) {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  const code = typeof p.code === 'string' ? p.code : '';
+  const explanation = p.explanation && typeof p.explanation === 'object' ? p.explanation : {};
+  const content = typeof explanation.content === 'string' ? explanation.content : '';
+  if (!code.trim()) return { error: '没有可保存的代码' };
+  if (!content.trim()) return { error: '没有可保存的完整讲解' };
+  if (code.length > LIBRARY_MAX_TEXT || content.length > LIBRARY_MAX_TEXT) return { error: '内容超过本地保存上限' };
+  return {
+    record: {
+      code,
+      lang: typeof p.lang === 'string' ? p.lang.slice(0, 32) : 'auto',
+      level: typeof p.level === 'string' ? p.level.slice(0, 32) : 'reader',
+      target: typeof p.target === 'string' ? p.target.slice(0, 128) : 'overall',
+      explanation: { content, ai: !!explanation.ai },
+    },
+  };
+}
+function libraryHistorySave(payload) {
+  try {
+    const checked = validateHistoryPayload(payload);
+    if (checked.error) return { ok: false, error: checked.error };
+    const data = readLibraryFile();
+    const now = Date.now();
+    const record = {
+      id: 'h_' + now.toString(36) + '_' + crypto.randomBytes(4).toString('hex'),
+      title: libraryTitle(checked.record.code),
+      ...checked.record,
+      createdAt: now,
+      updatedAt: now,
+    };
+    data.histories.unshift(record);
+    writeLibraryFile(data);
+    return { ok: true, record };
+  } catch (err) {
+    return { ok: false, error: '本地保存失败，未写入历史记录' };
+  }
+}
+function libraryHistoryList() {
+  try {
+    const data = readLibraryFile();
+    const histories = data.histories.filter((item) => item && typeof item.id === 'string' && typeof item.code === 'string'
+      && item.explanation && typeof item.explanation.content === 'string');
+    return { ok: true, histories };
+  } catch (err) {
+    return { ok: false, histories: [], error: '读取本地历史失败' };
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Config (API key stored encrypted with the OS keychain when available)
 // ---------------------------------------------------------------------------
 function configPath() {
@@ -1282,6 +1370,8 @@ ipcMain.handle('run:cancel', async (_evt, requestId) => cancelRunRequest(request
 ipcMain.handle('trace:python', async (_evt, payload) => runPythonTrace(payload));
 ipcMain.handle('trace:javascript', async (_evt, payload) => runJavaScriptTrace(payload));
 ipcMain.handle('test:run', async (_evt, payload) => runLocalTests(payload));
+ipcMain.handle('library:history:list', () => libraryHistoryList());
+ipcMain.handle('library:history:save', (_evt, payload) => libraryHistorySave(payload));
 
 ipcMain.handle('config:get', () => publicConfig());
 
