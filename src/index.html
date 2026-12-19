@@ -114,7 +114,23 @@
               <button class="btn" id="btnPickImage">选择图片</button>
               <button class="btn ghost" id="btnPasteImage">从剪贴板粘贴</button>
             </div>
-            <input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp,image/bmp" hidden />
+            <input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp,image/bmp" multiple hidden />
+          </div>
+          <div class="ocr-batch" id="ocrBatch" hidden>
+            <div class="ocr-batch-head">
+              <div class="ocr-batch-heading">
+                <strong>识别队列</strong>
+                <span id="ocrBatchSummary" aria-live="polite">0 张</span>
+              </div>
+              <div class="ocr-batch-tools">
+                <button class="btn ghost compact-btn" id="btnOcrAddMore">＋ 添加图片</button>
+                <button class="btn ghost compact-btn" id="btnOcrMerge" title="只合并已成功的结果，按添加顺序；可撤销">合并成功结果</button>
+                <button class="btn ghost compact-btn" id="btnOcrReplace" title="把当前编辑框内容作为当前这张图的新结果；可撤销">替换本张结果</button>
+                <button class="btn ghost compact-btn" id="btnOcrUndo" title="恢复上一次合并、替换或裁剪结果之前的文本">撤销上次操作</button>
+                <button class="btn ghost compact-btn" id="btnOcrCloseBatch">关闭批次</button>
+              </div>
+            </div>
+            <div class="ocr-batch-list" id="ocrBatchList" role="list" aria-label="待识别的图片"></div>
           </div>
           <div class="ocr-crop-panel" id="ocrCropPanel" hidden>
             <div class="ocr-crop-head">
@@ -140,6 +156,7 @@
           <div class="ocr-result" id="ocrResult" hidden>
             <div class="ocr-head">
               <span class="ocr-badge" id="ocrBadge">识别结果</span>
+              <span class="ocr-merged-notice" id="ocrMergedNotice" hidden></span>
               <span class="ocr-tip">识别后可以手动修正，再点「使用这段代码」</span>
             </div>
             <textarea id="ocrText" spellcheck="false" placeholder="识别结果会出现在这里…"></textarea>
@@ -148,6 +165,11 @@
               <button class="btn ghost" id="btnOcrFix">AI 修复识别错误</button>
               <button class="btn primary" id="btnOcrUse">使用这段代码</button>
             </div>
+          </div>
+          <div class="ocr-item-error" id="ocrItemError" hidden>
+            <strong>这张图片没有识别成功</strong>
+            <span id="ocrItemErrorText"></span>
+            <button class="btn ghost compact-btn" id="btnOcrRetry">重试这张</button>
           </div>
           <div class="ocr-loading" id="ocrLoading" hidden>
             <div class="spinner"></div>

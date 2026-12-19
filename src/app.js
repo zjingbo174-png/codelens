@@ -115,7 +115,11 @@ public class BinarySearch {
     pendingExplainLine: 0,
     busy: false,
     runId: 0,
-    ocr: { text: '', busy: false, warm: false, image: null, crop: null, zoom: 1, requestId: 0 },
+    ocr: {
+      text: '', busy: false, warm: false, image: null, crop: null, zoom: 1, requestId: 0,
+      batch: [], activeId: null, epoch: 0, jobs: [], processing: false,
+      seq: 0, jobSeq: 0, undoStack: [], merged: null,
+    },
     sampleIndex: 0,
     ready: false,
     aiBusy: false,
@@ -131,9 +135,10 @@ public class BinarySearch {
   let explainPaintTimer = null;
   const EDITOR_PREFS_KEY = 'codelens.editor-prefs.v1';
   let editorPrefs = { fontSize: 13.5, wrap: false };
-  // D24: OCR injection seam used only by deterministic local acceptance tests.
+  // D24/D25: OCR injection seam and per-image source elements are renderer-local only.
   let ocrTransport = null;
   let ocrDrag = null;
+  const ocrSourceElements = new Map();
 
   const dom = {};
 
@@ -150,6 +155,9 @@ public class BinarySearch {
       'ocrBadge', 'btnOcrCancel', 'btnOcrFix', 'btnOcrUse', 'ocrLoading',
       'ocrCropPanel', 'btnOcrZoomOut', 'btnOcrZoomIn', 'ocrZoomLabel', 'btnOcrCropClear',
       'ocrCropViewport', 'ocrCropStage', 'ocrCropImage', 'ocrCropBox', 'ocrCropBoxLabel', 'ocrCropInfo',
+      'ocrBatch', 'ocrBatchSummary', 'ocrBatchList', 'btnOcrAddMore', 'btnOcrMerge',
+      'btnOcrReplace', 'btnOcrUndo', 'btnOcrCloseBatch', 'ocrMergedNotice', 'ocrItemError',
+      'ocrItemErrorText', 'btnOcrRetry',
       'overviewEmpty', 'overviewContent', 'ovLang', 'ovMeta', 'ovAiBadge', 'ovSummary',
       'ovConcepts', 'btnExplainAll', 'btnDebugAll', 'ovStructCount', 'structure', 'moduleDetail',
       'explainTarget', 'btnRegenExplain', 'btnExport', 'btnDebug', 'explainMeta',
@@ -1954,14 +1962,18 @@ public class BinarySearch {
       .join('\n');
   }
 
-  // D24: image-pixel cropping. The preview can be zoomed and scrolled, but a crop rectangle
-  // is always stored in the original image's pixel coordinates, then rasterized on a canvas.
+  // D24/D25: OCR image pixels and batch jobs live only in this renderer session.
+  // A crop rectangle is stored in each image's original pixels and rasterized on a canvas.
+  function getActiveOcrItem() {
+    return state.ocr.batch.find((item) => item.id === state.ocr.activeId) || null;
+  }
+
   function loadOcrPreviewImage(dataUrl) {
     return new Promise((resolve, reject) => {
       const img = new Image();
       img.onload = () => {
         if (!img.naturalWidth || !img.naturalHeight) reject(new Error('图片尺寸无效'));
-        else resolve({ width: img.naturalWidth, height: img.naturalHeight });
+        else resolve({ width: img.naturalWidth, height: img.naturalHeight, element: img });
       };
       img.onerror = () => reject(new Error('图片无法解码，请换一张 PNG / JPG / WebP 图片'));
       img.src = dataUrl;
@@ -2000,7 +2012,7 @@ public class BinarySearch {
 
   function renderOcrCropStage() {
     const image = state.ocr.image;
-    if (!image) return;
+    if (!image || !image.width) return;
     const zoom = state.ocr.zoom || 1;
     dom.ocrCropStage.style.width = `${image.width * zoom}px`;
     dom.ocrCropStage.style.height = `${image.height * zoom}px`;
@@ -2027,10 +2039,12 @@ public class BinarySearch {
   }
 
   function setOcrZoom(next) {
-    if (!state.ocr.image) return;
+    const item = getActiveOcrItem();
+    if (!item || !item.width) return;
     const fit = ocrFitScale();
     const zoom = clampOcrNumber(next, Math.max(0.1, fit * 0.5), Math.max(4, fit * 4));
     state.ocr.zoom = zoom;
+    item.zoom = zoom;
     renderOcrCropStage();
   }
 
@@ -2053,64 +2067,301 @@ public class BinarySearch {
     return window.api.ocr(dataUrl);
   }
 
+  function captureOcrUndo(label) {
+    return {
+      label,
+      activeId: state.ocr.activeId,
+      merged: state.ocr.merged ? { ...state.ocr.merged, skipped: [...(state.ocr.merged.skipped || [])] } : null,
+      items: state.ocr.batch.map((item) => ({
+        id: item.id, text: item.text, draft: item.draft, status: item.status, error: item.error,
+        badge: item.badge, engine: item.engine, regionLabel: item.regionLabel, manual: item.manual,
+        crop: item.crop ? { ...item.crop } : null, zoom: item.zoom,
+      })),
+    };
+  }
+
+  function pushOcrUndo(snapshot) {
+    state.ocr.undoStack.push(snapshot);
+    if (state.ocr.undoStack.length > 20) state.ocr.undoStack.shift();
+  }
+
+  function updateOcrActionButtons() {
+    const ocr = state.ocr;
+    const done = ocr.batch.filter((item) => item.status === 'done' && String(item.text || '').trim()).length;
+    const active = getActiveOcrItem();
+    dom.btnOcrAddMore.disabled = false;
+    dom.btnOcrMerge.disabled = ocr.busy || done < 2;
+    dom.btnOcrReplace.disabled = ocr.busy || !active || dom.ocrResult.hidden || !dom.ocrText.value.trim();
+    dom.btnOcrUndo.disabled = ocr.busy || ocr.undoStack.length === 0;
+    dom.btnOcrUndo.title = ocr.undoStack.length ? `撤销：${ocr.undoStack[ocr.undoStack.length - 1].label}` : '暂无可撤销的操作';
+    dom.btnOcrCloseBatch.disabled = false;
+    dom.btnOcrRetry.disabled = ocr.busy;
+  }
+
+  const OCR_STATUS_LABELS = {
+    queued: '等待识别', recognizing: '识别中…', done: '识别完成', error: '识别失败',
+  };
+
+  function renderOcrBatch() {
+    const ocr = state.ocr;
+    dom.ocrBatch.hidden = ocr.batch.length === 0;
+    dom.ocrBatchList.replaceChildren();
+    for (let i = 0; i < ocr.batch.length; i++) {
+      const item = ocr.batch[i];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ocr-batch-item' + (item.id === ocr.activeId ? ' active' : '');
+      btn.dataset.id = item.id;
+      btn.dataset.status = item.status;
+      btn.setAttribute('role', 'listitem');
+      const index = document.createElement('span');
+      index.className = 'ocr-batch-index';
+      index.textContent = String(i + 1).padStart(2, '0');
+      const name = document.createElement('span');
+      name.className = 'ocr-batch-name';
+      name.textContent = item.name;
+      name.title = item.name;
+      const status = document.createElement('span');
+      status.className = 'ocr-batch-state';
+      status.textContent = OCR_STATUS_LABELS[item.status] || item.status;
+      if (item.status === 'error' && item.error) btn.title = `查看失败原因：${item.error}`;
+      btn.append(index, name, status);
+      dom.ocrBatchList.append(btn);
+    }
+    const done = ocr.batch.filter((item) => item.status === 'done').length;
+    const failed = ocr.batch.filter((item) => item.status === 'error').length;
+    const pending = ocr.batch.filter((item) => item.status === 'queued' || item.status === 'recognizing').length;
+    dom.ocrBatchSummary.textContent = `${ocr.batch.length} 张 · ${done} 成功 · ${failed} 失败${pending ? ` · ${pending} 处理中` : ''} · 按添加顺序逐张识别`;
+    updateOcrActionButtons();
+  }
+
+  function renderOcrActiveView() {
+    const ocr = state.ocr;
+    const item = getActiveOcrItem();
+    if (!item) {
+      dom.ocrCropPanel.hidden = true;
+      dom.ocrResult.hidden = true;
+      dom.ocrItemError.hidden = true;
+      dom.ocrLoading.hidden = true;
+      return;
+    }
+    ocr.image = item;
+    ocr.crop = item.crop ? { ...item.crop } : null;
+    const canPreview = Boolean(item.dataUrl && item.width && item.height && ocrSourceElements.has(item.id));
+    dom.ocrCropPanel.hidden = !canPreview;
+    if (canPreview) {
+      if (dom.ocrCropImage.getAttribute('src') !== item.dataUrl) dom.ocrCropImage.src = item.dataUrl;
+      if (!item.zoom) {
+        ocr.zoom = 1;
+        item.zoom = ocrFitScale();
+        dom.ocrCropViewport.scrollLeft = 0;
+        dom.ocrCropViewport.scrollTop = 0;
+      }
+      ocr.zoom = item.zoom;
+      ocr.crop = item.crop ? { ...item.crop } : null;
+      renderOcrCropStage();
+    }
+    const merged = ocr.merged;
+    if (merged) {
+      dom.ocrLoading.hidden = true;
+      dom.ocrItemError.hidden = true;
+      dom.ocrResult.hidden = false;
+      if (dom.ocrText.value !== merged.text) dom.ocrText.value = merged.text;
+      dom.ocrBadge.textContent = `合并预览 · ${merged.count} 张成功结果 · 按添加顺序`;
+      dom.ocrMergedNotice.hidden = false;
+      dom.ocrMergedNotice.textContent = merged.skipped && merged.skipped.length
+        ? `未混入 ${merged.skipped.length} 张失败/未完成图片；可编辑，替换或使用前请核对分隔行`
+        : '只合并成功结果；分隔行可手动调整，点「使用这段代码」前请核对';
+      ocr.text = merged.text;
+      updateOcrActionButtons();
+      return;
+    }
+    dom.ocrMergedNotice.hidden = true;
+    if (item.status === 'error') {
+      dom.ocrResult.hidden = true;
+      dom.ocrLoading.hidden = true;
+      dom.ocrItemError.hidden = false;
+      dom.ocrItemErrorText.textContent = item.error || '未知识别错误';
+      ocr.text = '';
+      updateOcrActionButtons();
+      return;
+    }
+    dom.ocrItemError.hidden = true;
+    if (item.status !== 'done') {
+      dom.ocrResult.hidden = true;
+      dom.ocrLoading.hidden = false;
+      const label = item.status === 'recognizing' ? '正在识别当前图片…' : '已加入队列，正在等待前一张完成…';
+      const line = dom.ocrLoading.querySelector('div:last-child');
+      if (line) line.textContent = `${label} 本机本地 OCR 逐张处理；单张失败不会中断其他图片。`;
+      ocr.text = '';
+      updateOcrActionButtons();
+      return;
+    }
+    dom.ocrLoading.hidden = true;
+    dom.ocrResult.hidden = false;
+    const draft = item.draft !== undefined ? item.draft : item.text;
+    if (dom.ocrText.value !== draft) dom.ocrText.value = draft;
+    dom.ocrBadge.textContent = item.badge || `识别完成 · ${linesCount(draft)} 行 · ${item.regionLabel || '整图'}`;
+    ocr.text = draft;
+    updateOcrActionButtons();
+  }
+
+  function refreshOcrUI() {
+    renderOcrActiveView();
+    renderOcrBatch();
+  }
+
+  function selectOcrItem(id) {
+    const item = state.ocr.batch.find((entry) => entry.id === id);
+    if (!item) return;
+    state.ocr.activeId = id;
+    state.ocr.merged = null;
+    ocrDrag = null;
+    refreshOcrUI();
+  }
+
   function resetOcrView(showDropZone) {
-    state.ocr.requestId += 1;
-    state.ocr.busy = false;
-    state.ocr.image = null;
-    state.ocr.crop = null;
-    state.ocr.text = '';
+    const ocr = state.ocr;
+    ocr.epoch += 1;
+    for (const job of ocr.jobs) job.resolve();
+    if (ocr.currentJob) ocr.currentJob.resolve();
+    ocr.jobs = [];
+    ocr.currentJob = null;
+    ocr.processing = false;
+    ocr.running = false;
+    ocr.busy = false;
+    ocr.image = null;
+    ocr.crop = null;
+    ocr.text = '';
+    ocr.batch = [];
+    ocr.activeId = null;
+    ocr.merged = null;
+    ocr.undoStack = [];
+    ocr.runningEpoch = null;
+    ocrSourceElements.clear();
     ocrDrag = null;
     dom.ocrCropPanel.hidden = true;
     dom.ocrCropBox.hidden = true;
     dom.ocrCropImage.removeAttribute('src');
+    dom.ocrBatch.hidden = true;
+    dom.ocrBatchList.replaceChildren();
     dom.ocrResult.hidden = true;
+    dom.ocrItemError.hidden = true;
     dom.ocrLoading.hidden = true;
+    dom.ocrMergedNotice.hidden = true;
     dom.ocrText.value = '';
     if (showDropZone) dom.dropZone.hidden = false;
   }
 
-  async function recognizeOcrRegion(crop) {
-    const image = state.ocr.image;
-    if (!image) return;
-    const token = ++state.ocr.requestId;
-    state.ocr.busy = true;
-    state.ocr.crop = crop || null;
-    state.ocr.text = '';
-    renderOcrCropOverlay();
-    dom.ocrResult.hidden = true;
-    dom.ocrLoading.hidden = false;
+  function enqueueOcrItem(item, crop) {
+    const ocr = state.ocr;
+    if (!item || item.epoch !== ocr.epoch) return Promise.resolve();
+    const before = captureOcrUndo('替换本张结果');
+    const job = {
+      id: ++ocr.jobSeq, itemId: item.id, epoch: ocr.epoch, seq: ++item.jobSeq,
+      crop: crop ? { ...crop } : null, before,
+      beforeStatus: item.status, beforeText: item.draft !== undefined ? item.draft : item.text,
+    };
+    job.promise = new Promise((resolve) => { job.resolve = resolve; });
+    item.crop = job.crop ? { ...job.crop } : null;
+    item.status = 'queued';
+    item.error = '';
+    if (ocr.activeId === item.id) {
+      ocr.merged = null;
+      ocr.crop = item.crop ? { ...item.crop } : null;
+    }
+    ocr.jobs.push(job);
+    ocr.busy = true;
+    refreshOcrUI();
+    pumpOcrQueue();
+    return job.promise;
+  }
+
+  async function pumpOcrQueue() {
+    const ocr = state.ocr;
+    if (ocr.processing) return;
+    ocr.processing = true;
+    const pumpEpoch = ocr.epoch;
     try {
-      const regionLabel = crop ? `裁剪 ${crop.width} × ${crop.height} px` : `整图 ${image.width} × ${image.height} px`;
-      const dataUrl = crop ? imageCropToDataUrl(dom.ocrCropImage, crop) : image.dataUrl;
-      const data = await invokeOcr(dataUrl, { crop: crop ? { ...crop } : null, source: 'renderer-crop', regionLabel });
-      if (token !== state.ocr.requestId) return;
-      const text = data && data.code && String(data.code).trim() ? data.code : reconstructOcr(data || {});
-      if (!text.trim()) throw new Error(crop ? '这个选区没有识别到文字，请调整选区或取消裁剪试试' : '没有识别到文字，请换一张更清晰的截图');
-      state.ocr.text = text;
-      dom.ocrText.value = text;
-      dom.ocrBadge.textContent = `识别完成 · ${linesCount(text)} 行 · ${data.engine === 'tesseract' ? 'Tesseract' : '系统 OCR'} · ${regionLabel}`;
-      dom.ocrResult.hidden = false;
-      dom.dropZone.hidden = true;
-    } catch (err) {
-      if (token !== state.ocr.requestId) return;
-      toast(cleanErr(err), 'err', 5200);
-      dom.ocrResult.hidden = true;
-      // A failed full-image decode/OCR offers the picker again; a failed crop keeps the preview for another drag.
-      if (!crop) dom.dropZone.hidden = false;
+      while (pumpEpoch === ocr.epoch && ocr.jobs.length) {
+        const job = ocr.jobs.shift();
+        ocr.currentJob = job;
+        const item = ocr.batch.find((entry) => entry.id === job.itemId);
+        if (!item || item.epoch !== pumpEpoch || job.seq !== item.jobSeq) {
+          job.resolve();
+          ocr.currentJob = null;
+          continue;
+        }
+        item.status = 'recognizing';
+        item.error = '';
+        refreshOcrUI();
+        try {
+          const regionLabel = job.crop
+            ? `裁剪 ${job.crop.width} × ${job.crop.height} px`
+            : `整图 ${item.width} × ${item.height} px`;
+          let dataUrl = item.dataUrl;
+          if (job.crop) {
+            const source = ocrSourceElements.get(item.id);
+            if (!source) throw new Error('裁剪原图已失效，请重新导入这张图片');
+            dataUrl = imageCropToDataUrl(source, job.crop);
+          }
+          const data = await invokeOcr(dataUrl, {
+            crop: job.crop ? { ...job.crop } : null, source: 'renderer-crop', regionLabel,
+            itemId: item.id, name: item.name, index: ocr.batch.indexOf(item) + 1,
+          });
+          if (pumpEpoch !== ocr.epoch || job.seq !== item.jobSeq) continue;
+          const text = data && data.code && String(data.code).trim() ? String(data.code) : reconstructOcr(data || {});
+          const message = job.crop ? '这个选区没有识别到文字，请调整选区或取消裁剪试试' : '没有识别到文字，请换一张更清晰的截图';
+          if (!String(text || '').trim()) throw new Error(message);
+          if (job.beforeStatus === 'done' && String(job.beforeText || '').trim() && job.beforeText !== text) {
+            pushOcrUndo(job.before);
+          }
+          item.text = text;
+          item.draft = text;
+          item.status = 'done';
+          item.error = '';
+          item.engine = data && data.engine;
+          item.regionLabel = regionLabel;
+          item.manual = false;
+          item.badge = `识别完成 · ${linesCount(text)} 行 · ${data && data.engine === 'tesseract' ? 'Tesseract' : '系统 OCR'} · ${regionLabel}${job.crop ? ' · 仅选区' : ''}`;
+        } catch (err) {
+          if (pumpEpoch === ocr.epoch && job.seq === item.jobSeq) {
+            if (job.beforeStatus === 'done' && String(job.beforeText || '').trim()) pushOcrUndo(job.before);
+            item.status = 'error';
+            item.error = cleanErr(err);
+            item.badge = '识别失败';
+            item.draft = '';
+            if (ocr.activeId === item.id) toast(`第 ${ocr.batch.indexOf(item) + 1} 张：${item.error}`, 'err', 4200);
+          }
+        } finally {
+          if (job.epoch === pumpEpoch && ocr.currentJob === job) ocr.currentJob = null;
+          job.resolve();
+          if (pumpEpoch === ocr.epoch) refreshOcrUI();
+        }
+      }
     } finally {
-      if (token === state.ocr.requestId) {
-        state.ocr.busy = false;
-        dom.ocrLoading.hidden = true;
+      if (pumpEpoch === ocr.epoch) {
+        ocr.processing = false;
+        ocr.busy = ocr.jobs.length > 0;
+        refreshOcrUI();
       }
     }
   }
 
+  function recognizeOcrRegion(crop) {
+    const item = getActiveOcrItem();
+    return item ? enqueueOcrItem(item, crop) : Promise.resolve();
+  }
+
   function onOcrPointerDown(e) {
-    if (e.button !== 0 || !state.ocr.image || state.ocr.busy) return;
+    if (e.button !== 0 || !state.ocr.image || state.ocr.busy || !state.ocr.image.width) return;
     const point = ocrPointFromPointer(e);
     if (!point) return;
-    ocrDrag = { pointerId: e.pointerId, start: point };
+    const item = getActiveOcrItem();
+    // Remember the previous crop for the undo snapshot; the live overlay can move independently.
+    ocrDrag = { pointerId: e.pointerId, start: point, previousCrop: item && item.crop ? { ...item.crop } : null };
     state.ocr.crop = null;
+    if (item) item.crop = null;
     renderOcrCropOverlay();
     e.preventDefault();
   }
@@ -2128,79 +2379,146 @@ public class BinarySearch {
     if (!ocrDrag || (e && e.pointerId !== undefined && e.pointerId !== ocrDrag.pointerId)) return;
     const drag = ocrDrag;
     ocrDrag = null;
-    if (cancelled || !state.ocr.image) {
-      state.ocr.crop = null;
+    const item = getActiveOcrItem();
+    if (cancelled || !state.ocr.image || !item) {
+      const previous = drag.previousCrop ? { ...drag.previousCrop } : null;
+      state.ocr.crop = previous;
+      if (item) item.crop = previous ? { ...previous } : null;
       renderOcrCropOverlay();
       return;
     }
     const point = e ? ocrPointFromPointer(e) : drag.start;
     const crop = normalizeOcrCrop(drag.start, point || drag.start, state.ocr.image);
     state.ocr.crop = crop;
+    // Keep the prior crop until enqueue captures its undo snapshot; enqueue then installs the new crop.
+    item.crop = drag.previousCrop ? { ...drag.previousCrop } : null;
     renderOcrCropOverlay();
     if (crop.width < 2 || crop.height < 2) {
-      state.ocr.crop = null;
+      state.ocr.crop = drag.previousCrop ? { ...drag.previousCrop } : null;
+      item.crop = drag.previousCrop ? { ...drag.previousCrop } : null;
       renderOcrCropOverlay();
       toast('选区太小，请拖大一些再识别', 'warn', 2400);
       return;
     }
-    recognizeOcrRegion(crop);
+    enqueueOcrItem(item, crop);
+  }
+
+  async function handleImageFiles(files) {
+    const accepted = Array.from(files || []).filter((file) => file && /^image\//.test(file.type) && file.size <= 12 * 1024 * 1024);
+    if (!accepted.length) {
+      if (files && files.length) toast('请选择不超过 12MB 的图片文件', 'warn');
+      return;
+    }
+    const ocr = state.ocr;
+    const epoch = ocr.epoch;
+    switchSourceTab('image');
+    dom.dropZone.hidden = true;
+    const added = [];
+    for (const file of accepted) {
+      let dataUrl = '';
+      let dimensions = null;
+      let readError = '';
+      try {
+        dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(new Error('读取图片失败'));
+          reader.readAsDataURL(file);
+        });
+        dimensions = await loadOcrPreviewImage(dataUrl);
+      } catch (err) {
+        readError = cleanErr(err);
+      }
+      if (epoch !== ocr.epoch) return;
+      const safeName = String(file.name || `screenshot-${ocr.seq + 1}.png`).replace(/[\r\n]+/g, ' ').slice(0, 120);
+      const item = {
+        id: `ocr-${++ocr.seq}`, epoch, name: safeName, type: file.type || 'image/png', size: file.size || 0,
+        dataUrl: readError ? '' : dataUrl, width: dimensions ? dimensions.width : 0, height: dimensions ? dimensions.height : 0,
+        crop: null, zoom: null, status: 'queued', text: '', draft: '', error: readError, badge: '等待识别',
+        engine: '', regionLabel: '', manual: false, jobSeq: 0,
+      };
+      if (dimensions) ocrSourceElements.set(item.id, dimensions.element);
+      if (readError) { item.status = 'error'; item.error = readError; item.badge = '图片读取失败'; }
+      ocr.batch.push(item);
+      added.push(item);
+      ocr.undoStack = [];
+      ocr.merged = null;
+      if (ocr.activeId === null) ocr.activeId = item.id;
+      if (readError) toast(`${safeName}：${readError}`, 'err', 4200);
+      refreshOcrUI();
+    }
+    if (!added.length) return;
+    const jobs = added.filter((item) => item.status !== 'error').map((item) => enqueueOcrItem(item, null));
+    await Promise.all(jobs);
   }
 
   async function handleImageFile(file) {
-    if (!file) return;
-    if (!/^image\//.test(file.type)) {
-      toast('请选择图片文件', 'warn');
+    await handleImageFiles([file]);
+  }
+
+  function mergeOcrResults() {
+    const ocr = state.ocr;
+    if (ocr.busy) return;
+    // A completed item may have been hand-corrected in the preview; merge the visible draft.
+    const itemText = (item) => String(item.draft || item.text || '');
+    const done = ocr.batch.filter((item) => item.status === 'done' && itemText(item).trim());
+    if (done.length < 2) {
+      toast('至少需要 2 张成功识别的图片才能合并', 'warn');
       return;
     }
-    if (file.size > 12 * 1024 * 1024) {
-      toast('图片太大（超过 12MB），请压缩后再试', 'warn');
-      return;
-    }
-    const loadToken = ++state.ocr.requestId;
-    state.ocr.busy = true;
-    state.ocr.image = null;
-    state.ocr.crop = null;
-    state.ocr.text = '';
-    ocrDrag = null;
-    switchSourceTab('image');
-    dom.dropZone.hidden = true;
-    dom.ocrCropPanel.hidden = true;
-    dom.ocrResult.hidden = true;
-    dom.ocrLoading.hidden = false;
-    try {
-      const dataUrl = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = () => reject(new Error('读取图片失败'));
-        reader.readAsDataURL(file);
+    pushOcrUndo(captureOcrUndo('合并结果'));
+    const skipped = ocr.batch.filter((item) => item.status !== 'done' || !itemText(item).trim());
+    const parts = [];
+    done.forEach((item, i) => {
+      const ordinal = ocr.batch.indexOf(item) + 1;
+      parts.push(`# ===== 图片 ${ordinal}/${ocr.batch.length} · ${item.name} =====`);
+      parts.push(itemText(item).trim());
+      if (i < done.length - 1) parts.push('');
+    });
+    ocr.merged = {
+      text: parts.join('\n'), count: done.length, ids: done.map((item) => item.id),
+      skipped: skipped.map((item) => item.name),
+    };
+    refreshOcrUI();
+    toast(`已合并 ${done.length} 张成功结果；分隔行标明添加顺序，失败或未完成的图片没有混入`, 'ok', 3600);
+  }
+
+  function replaceActiveOcrResult() {
+    const ocr = state.ocr;
+    const item = getActiveOcrItem();
+    if (!item || ocr.busy) return;
+    const text = dom.ocrText.value;
+    if (!text.trim()) { toast('当前文本为空，无法替换', 'warn'); return; }
+    const fromMerged = Boolean(ocr.merged);
+    pushOcrUndo(captureOcrUndo(fromMerged ? '合并结果替换本张' : '替换本张结果'));
+    item.text = text;
+    item.draft = text;
+    item.status = 'done';
+    item.error = '';
+    item.manual = true;
+    item.badge = `已替换本张结果 · ${linesCount(text)} 行${fromMerged ? ' · 来自合并预览' : ' · 手动修订'}`;
+    ocr.merged = null;
+    refreshOcrUI();
+    toast(`已替换第 ${ocr.batch.indexOf(item) + 1} 张的结果；可点「撤销上次操作」恢复`, 'ok', 3200);
+  }
+
+  function undoOcrAction() {
+    const ocr = state.ocr;
+    const snapshot = ocr.undoStack.pop();
+    if (!snapshot || ocr.busy) return;
+    ocr.activeId = snapshot.activeId;
+    ocr.merged = snapshot.merged ? { ...snapshot.merged, skipped: [...(snapshot.merged.skipped || [])] } : null;
+    for (const saved of snapshot.items) {
+      const item = ocr.batch.find((entry) => entry.id === saved.id);
+      if (!item) continue;
+      Object.assign(item, {
+        text: saved.text, draft: saved.draft, status: saved.status, error: saved.error, badge: saved.badge,
+        engine: saved.engine, regionLabel: saved.regionLabel, manual: saved.manual,
+        crop: saved.crop ? { ...saved.crop } : null, zoom: saved.zoom,
       });
-      const dimensions = await loadOcrPreviewImage(dataUrl);
-      if (loadToken !== state.ocr.requestId) return;
-      state.ocr.image = {
-        dataUrl,
-        width: dimensions.width,
-        height: dimensions.height,
-        name: file.name || 'screenshot',
-        type: file.type || 'image/png',
-        size: file.size || 0,
-      };
-      state.ocr.crop = null;
-      dom.ocrCropImage.src = dataUrl;
-      dom.ocrCropPanel.hidden = false;
-      dom.ocrCropViewport.scrollLeft = 0;
-      dom.ocrCropViewport.scrollTop = 0;
-      state.ocr.zoom = ocrFitScale();
-      renderOcrCropStage();
-      await recognizeOcrRegion(null);
-    } catch (err) {
-      if (loadToken !== state.ocr.requestId) return;
-      toast(cleanErr(err), 'err', 5200);
-      state.ocr.busy = false;
-      dom.ocrLoading.hidden = true;
-      dom.dropZone.hidden = false;
-      dom.ocrCropPanel.hidden = true;
-      dom.ocrResult.hidden = true;
     }
+    refreshOcrUI();
+    toast(`已撤销：${snapshot.label}，原有文本和预览已恢复`, 'ok', 3000);
   }
 
   function linesCount(text) {
@@ -2269,8 +2587,19 @@ public class BinarySearch {
     btn.textContent = '修复中…';
     try {
       const fixed = await AI.fixOcr(text);
-      dom.ocrText.value = fixed.trim();
-      toast('AI 已尝试还原代码，请检查后再使用', 'ok');
+      const value = fixed.trim();
+      dom.ocrText.value = value;
+      if (state.ocr.merged) state.ocr.merged.text = value;
+      else {
+        const item = getActiveOcrItem();
+        if (item && item.status === 'done') {
+          item.draft = value;
+          item.badge = `AI 修复建议 · ${linesCount(value)} 行 · 尚未替换本张结果`;
+        }
+      }
+      state.ocr.text = value;
+      refreshOcrUI();
+      toast('AI 已给出修复建议，已填入编辑框；点「替换本张结果」确认并保留撤销点', 'ok', 3600);
     } catch (err) {
       toast('AI 修复失败：' + cleanErr(err), 'err');
     } finally {
@@ -2737,9 +3066,9 @@ public class BinarySearch {
 
     dom.btnPickImage.addEventListener('click', () => dom.fileInput.click());
     dom.fileInput.addEventListener('change', () => {
-      const f = dom.fileInput.files && dom.fileInput.files[0];
+      const files = Array.from(dom.fileInput.files || []);
       dom.fileInput.value = '';
-      if (f) handleImageFile(f);
+      if (files.length) handleImageFiles(files);
     });
     dom.dropZone.addEventListener('click', (e) => {
       if (e.target.closest('button')) return;
@@ -2754,16 +3083,17 @@ public class BinarySearch {
       dom.dropZone.classList.remove('drag');
     }));
     dom.dropZone.addEventListener('drop', (e) => {
-      const f = e.dataTransfer.files && e.dataTransfer.files[0];
-      if (f) handleImageFile(f);
+      const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []).filter((f) => /^image\//.test(f.type));
+      if (files.length) handleImageFiles(files);
     });
     document.addEventListener('dragover', (e) => { if (e.dataTransfer && e.dataTransfer.types.includes('Files')) e.preventDefault(); });
     document.addEventListener('drop', (e) => {
       if (e.target.closest('#dropZone')) return;
-      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0] && /^image\//.test(e.dataTransfer.files[0].type)) {
+      const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []).filter((f) => /^image\//.test(f.type));
+      if (files.length) {
         e.preventDefault();
         switchSourceTab('image');
-        handleImageFile(e.dataTransfer.files[0]);
+        handleImageFiles(files);
       }
     });
     dom.btnPasteImage.addEventListener('click', pasteImageFromClipboard);
@@ -2807,14 +3137,40 @@ public class BinarySearch {
     dom.btnOcrCancel.addEventListener('click', () => {
       resetOcrView(true);
     });
+    dom.btnOcrAddMore.addEventListener('click', () => dom.fileInput.click());
+    dom.btnOcrCloseBatch.addEventListener('click', () => resetOcrView(true));
+    dom.btnOcrMerge.addEventListener('click', mergeOcrResults);
+    dom.btnOcrReplace.addEventListener('click', replaceActiveOcrResult);
+    dom.btnOcrUndo.addEventListener('click', undoOcrAction);
+    dom.btnOcrRetry.addEventListener('click', () => {
+      const item = getActiveOcrItem();
+      if (item && item.status === 'error') enqueueOcrItem(item, item.crop);
+    });
+    dom.ocrBatchList.addEventListener('click', (e) => {
+      const btn = e.target.closest('.ocr-batch-item');
+      if (btn) selectOcrItem(btn.dataset.id);
+    });
+    dom.ocrText.addEventListener('input', () => {
+      const value = dom.ocrText.value;
+      if (state.ocr.merged) state.ocr.merged.text = value;
+      else {
+        const item = getActiveOcrItem();
+        if (item && item.status === 'done') item.draft = value;
+      }
+      state.ocr.text = value;
+      updateOcrActionButtons();
+    });
     dom.btnOcrZoomOut.addEventListener('click', () => changeOcrZoom(0.8));
     dom.btnOcrZoomIn.addEventListener('click', () => changeOcrZoom(1.25));
     dom.btnOcrCropClear.addEventListener('click', () => {
-      if (!state.ocr.image) return;
+      const item = getActiveOcrItem();
+      if (!item || state.ocr.busy) return;
       ocrDrag = null;
       state.ocr.crop = null;
+      item.crop = null;
+      state.ocr.merged = null;
       renderOcrCropOverlay();
-      recognizeOcrRegion(null);
+      enqueueOcrItem(item, null);
     });
     dom.ocrCropStage.addEventListener('pointerdown', onOcrPointerDown);
     window.addEventListener('pointermove', onOcrPointerMove, { passive: false });

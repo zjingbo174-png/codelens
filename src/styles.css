@@ -580,6 +580,28 @@ button.fold-toggle:hover, button.fold-toggle:focus-visible { color: var(--accent
 .drop-title { font-size: 15px; font-weight: 650; }
 .drop-sub { font-size: 12px; color: var(--muted); max-width: 420px; line-height: 1.7; }
 .drop-actions { display: flex; gap: 8px; margin-top: 8px; }
+.ocr-batch { flex: 0 0 auto; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 14px; background: rgba(9, 17, 33, 0.72); }
+.ocr-batch-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; }
+.ocr-batch-heading { display: flex; align-items: baseline; gap: 8px; font-size: 12px; white-space: nowrap; }
+.ocr-batch-heading strong { font-weight: 650; }
+#ocrBatchSummary { color: var(--muted); font-size: 11px; }
+.ocr-batch-tools { display: flex; gap: 5px; flex-wrap: wrap; }
+.ocr-batch-tools .compact-btn { padding: 5px 8px; font-size: 10.5px; }
+.ocr-batch-tools button:disabled { opacity: 0.36; cursor: not-allowed; }
+.ocr-batch-list { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: thin; }
+.ocr-batch-item { flex: 0 0 auto; min-width: 120px; max-width: 180px; display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 1px 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 9px; background: rgba(14, 25, 46, 0.8); color: var(--text-2); font: inherit; text-align: left; cursor: pointer; }
+.ocr-batch-item:hover { border-color: rgba(124, 140, 255, 0.5); }
+.ocr-batch-item.active { border-color: var(--accent-2); box-shadow: inset 0 0 0 1px rgba(34, 211, 238, 0.2); background: rgba(34, 211, 238, 0.08); }
+.ocr-batch-index { font: 10px/1.4 var(--mono); color: var(--faint); }
+.ocr-batch-name { font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ocr-batch-state { grid-column: 1 / -1; font-size: 10px; color: var(--muted); }
+.ocr-batch-item[data-status="done"] .ocr-batch-state { color: var(--green); }
+.ocr-batch-item[data-status="recognizing"] .ocr-batch-state { color: var(--accent-2); }
+.ocr-batch-item[data-status="error"] .ocr-batch-state { color: var(--red); }
+.ocr-batch-item[data-status="queued"] .ocr-batch-state { color: var(--amber); }
+.ocr-merged-notice { font-size: 10.5px; padding: 3px 7px; border-radius: 6px; color: #fde68a; border: 1px solid rgba(251, 191, 36, 0.26); background: rgba(251, 191, 36, 0.09); }
+.ocr-item-error { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 9px; padding: 22px; border: 1px dashed rgba(251, 113, 133, 0.42); border-radius: 14px; background: rgba(251, 113, 133, 0.055); color: var(--red); text-align: center; font-size: 12px; }
+.ocr-item-error span { max-width: 520px; color: var(--text-2); line-height: 1.65; overflow-wrap: anywhere; }
 .ocr-crop-panel { flex: 0 0 auto; display: flex; flex-direction: column; gap: 9px; }
 .ocr-crop-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .ocr-crop-title { font-size: 13.5px; font-weight: 650; }
