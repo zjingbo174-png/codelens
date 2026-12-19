@@ -868,6 +868,7 @@
   }
 
   function renderRunIdentity() {
+    if (testEl.btn) renderTestIdentity();
     if (!runEl.langPill) return;
     const id = runLanguage();
     const name = runLanguageName(id);
@@ -903,6 +904,7 @@
         run.infoPromise = null;
         renderRunIdentity();
         if (!run.busy && initialized) applyRunAvailability(false);
+        if (testEl.btn && !test.busy) syncTestsOnOpen();
       });
     return run.infoPromise;
   }
@@ -1243,6 +1245,468 @@
     loadRunInfo();
   }
 
+  // -----------------------------------------------------------------------
+  // Day 8：本地测试。预览、运行状态和行覆盖只属于测试页；
+  // 不复用 run/debug/explain 的可变状态，不调用 AI，也不自动执行。
+  // -----------------------------------------------------------------------
+  const TEST_SAMPLE_CASES = [
+    { name: '乱序数组', expression: 'bubble_sort([3, 1, 2])', expected: [1, 2, 3] },
+    { name: '已排序数组提前退出', expression: 'bubble_sort([2, 5])', expected: [2, 5] },
+    { name: '空数组', expression: 'bubble_sort([])', expected: [] },
+    { name: '故意写错的期望', expression: 'bubble_sort([3, 1, 2])', expected: [1, 3, 2] },
+    { name: '非法输入', expression: 'bubble_sort(None)', expected: [] },
+  ];
+  const TEST_SAMPLE_TEXT = '[\n' + TEST_SAMPLE_CASES.map((item) => '  ' + JSON.stringify(item)).join(',\n') + '\n]';
+  const TEST_MAX_CASES = 50;
+  const testEl = {};
+  const test = {
+    busy: false,
+    seq: 0,
+    activeSig: '',
+    resultSig: '',
+    result: null,
+    preview: null,
+    status: 'idle',
+  };
+  let testHitTimer = null;
+
+  function formatTestValue(value) {
+    let text;
+    try { text = JSON.stringify(value); } catch { text = String(value); }
+    if (text === undefined) text = 'undefined';
+    return text.length > 180 ? text.slice(0, 179) + '…' : text;
+  }
+
+  function parseTestCases(raw) {
+    const text = String(raw == null ? '' : raw).trim();
+    if (!text) return { error: '还没有测试用例。请填入 JSON 数组，或点击「填入示例用例」。' };
+    let data;
+    try { data = JSON.parse(text); } catch (err) {
+      return { error: '测试用例不是合法的 JSON：' + (err && err.message ? err.message : '无法解析') };
+    }
+    if (!Array.isArray(data)) return { error: '测试用例必须是一个 JSON 数组，每一项包含 name、expression 和 expected。' };
+    if (!data.length) return { error: '至少需要 1 条测试用例；本次没有可运行的内容。' };
+    if (data.length > TEST_MAX_CASES) return { error: '测试用例最多 ' + TEST_MAX_CASES + ' 条，目前有 ' + data.length + ' 条。' };
+    const cases = [];
+    for (let i = 0; i < data.length; i++) {
+      const item = data[i];
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return { error: '第 ' + (i + 1) + ' 条用例必须是对象。' };
+      if (typeof item.name !== 'string' || !item.name.trim()) return { error: '第 ' + (i + 1) + ' 条用例缺少名称（name）。' };
+      if (typeof item.expression !== 'string' || !item.expression.trim()) return { error: '第 ' + (i + 1) + ' 条用例缺少要运行的表达式（expression）。' };
+      if (!Object.prototype.hasOwnProperty.call(item, 'expected')) return { error: '第 ' + (i + 1) + ' 条用例缺少期望值（expected）。' };
+      if (item.name.length > 100) return { error: '第 ' + (i + 1) + ' 条用例名称超过 100 字。' };
+      if (item.expression.length > 2000) return { error: '第 ' + (i + 1) + ' 条用例表达式超过 2000 字。' };
+      cases.push({ name: item.name.trim(), expression: item.expression.trim(), expected: item.expected });
+    }
+    return { cases: cases };
+  }
+
+  function currentTestSignature() {
+    const s = host && host.state ? host.state : {};
+    const code = String(s.code || '');
+    const cases = testEl.cases ? String(testEl.cases.value || '') : '';
+    const digest = host && typeof host.hash === 'function'
+      ? host.hash(code) + '|' + host.hash(cases)
+      : code.length + '|' + cases.length;
+    return runLanguage() + '|' + digest + '|' + code.length + '|' + cases.length;
+  }
+
+  function setTestStatus(status, text) {
+    test.status = status;
+    if (!testEl.state) return;
+    testEl.state.dataset.state = status;
+    testEl.stateText.textContent = text;
+  }
+
+  function showTestMessage(text, kind) {
+    if (!testEl.message) return;
+    testEl.message.textContent = text;
+    testEl.message.dataset.kind = kind || 'error';
+    testEl.message.hidden = false;
+  }
+
+  function hideTestMessage() {
+    if (testEl.message) testEl.message.hidden = true;
+  }
+
+  function hideTestResultDom() {
+    if (testEl.summary) { testEl.summary.hidden = true; testEl.summary.replaceChildren(); }
+    if (testEl.coverage) testEl.coverage.hidden = true;
+    if (testEl.meta) { testEl.meta.hidden = true; testEl.meta.textContent = ''; }
+  }
+
+  function clearTestResult() {
+    test.result = null;
+    test.resultSig = '';
+    hideTestResultDom();
+  }
+
+  function renderTestIdentity() {
+    if (!testEl.langPill) return;
+    const id = runLanguage();
+    testEl.langPill.textContent = runLanguageName(id);
+    testEl.langPill.dataset.supported = id === 'python' ? 'true' : 'false';
+    if (id !== 'python') {
+      testEl.runtimePill.textContent = '本地测试仅支持 Python';
+      return;
+    }
+    if (!run.info || !run.info.runtimes) {
+      testEl.runtimePill.textContent = '检测本地 Python 运行时…';
+      return;
+    }
+    const runtime = run.info.runtimes.python;
+    testEl.runtimePill.textContent = runtime && runtime.available ? 'Python ' + runtime.version : '未检测到 Python 3';
+  }
+
+  function updateTestButtons() {
+    if (!testEl.btn) return;
+    const hasCode = !!(host && host.state && String(host.state.code || '').trim());
+    const previewOk = !!(test.preview && test.preview.cases && test.preview.cases.length);
+    const runtimeKnownMissing = !!(run.info && run.info.runtimes && run.info.runtimes.python && !run.info.runtimes.python.available);
+    testEl.btn.disabled = !!test.busy || !hasCode || runLanguage() !== 'python' || !previewOk || runtimeKnownMissing;
+    testEl.btnText.textContent = test.busy ? '运行中…' : '运行测试';
+  }
+
+  function makeTestCaseRow(item, index, result) {
+    const row = document.createElement('div');
+    let statusClass = '';
+    let statusLabel = '待运行';
+    if (result) {
+      const passed = result.passed === true;
+      statusClass = passed ? 'status-pass' : 'status-fail';
+      statusLabel = passed ? '通过' : (result.error ? '执行错误' : '未通过');
+    }
+    row.className = 'test-case-row' + (statusClass ? ' ' + statusClass : '');
+    row.dataset.caseIndex = String(index + 1);
+    row.dataset.status = result ? (result.passed === true ? 'pass' : (result.error ? 'error' : 'fail')) : 'pending';
+
+    const no = document.createElement('span');
+    no.className = 'test-case-index';
+    no.textContent = String(index + 1).padStart(2, '0');
+    const main = document.createElement('div');
+    main.className = 'test-case-main';
+    const title = document.createElement('div');
+    title.className = 'test-case-title';
+    const name = document.createElement('strong');
+    name.textContent = item.name;
+    const badge = document.createElement('span');
+    badge.className = 'test-case-status';
+    badge.textContent = statusLabel;
+    title.append(name, badge);
+    const expr = document.createElement('code');
+    expr.className = 'test-case-expr';
+    expr.textContent = item.expression;
+    const detail = document.createElement('div');
+    detail.className = 'test-case-detail';
+    const expectedText = '期望 ' + formatTestValue(item.expected);
+    if (!result) detail.textContent = expectedText;
+    else if (result.error) detail.textContent = '错误：' + result.error + ' · ' + expectedText;
+    else detail.textContent = expectedText + ' · 实际 ' + String(result.actualText == null ? '（未返回）' : result.actualText);
+    main.append(title, expr, detail);
+    row.append(no, main);
+    return row;
+  }
+
+  function renderTestPreview() {
+    if (!testEl.preview) return;
+    test.preview = parseTestCases(testEl.cases ? testEl.cases.value : '');
+    testEl.preview.replaceChildren();
+    const usingResult = !!(test.result && test.resultSig === currentTestSignature() && !test.preview.error);
+    if (test.preview.error) {
+      const empty = document.createElement('div');
+      empty.className = 'test-preview-empty is-error';
+      empty.textContent = test.preview.error;
+      testEl.preview.append(empty);
+      testEl.previewMeta.textContent = '用例格式需要修正 · 尚未运行';
+      updateTestButtons();
+      return;
+    }
+    const cases = test.preview.cases;
+    const results = usingResult ? test.result.results : [];
+    cases.forEach((item, index) => {
+      testEl.preview.append(makeTestCaseRow(item, index, usingResult ? results[index] : null));
+    });
+    if (usingResult) {
+      const passed = results.filter((entry) => entry && entry.passed === true).length;
+      testEl.previewMeta.textContent = cases.length + ' 条用例 · ' + passed + ' 通过 / ' + (cases.length - passed) + ' 未通过';
+    } else {
+      testEl.previewMeta.textContent = cases.length + ' 条用例 · 仅预览，尚未运行';
+    }
+    updateTestButtons();
+  }
+
+  function renderTestSummary(result) {
+    if (!testEl.summary) return;
+    testEl.summary.replaceChildren();
+    const results = result.results || [];
+    const passed = results.filter((entry) => entry && entry.passed === true).length;
+    const errors = results.filter((entry) => entry && entry.passed !== true && entry.error).length;
+    const failed = results.length - passed - errors;
+    const allPassed = passed === results.length && results.length > 0;
+    testEl.summary.hidden = false;
+    testEl.summary.className = 'test-summary' + (allPassed ? '' : ' has-fail');
+    const title = document.createElement('strong');
+    title.textContent = allPassed ? '本地实测：全部通过' : '本地实测：有未通过的用例';
+    const countPass = document.createElement('span');
+    countPass.className = 'test-summary-count pass';
+    countPass.textContent = '通过 ' + passed;
+    const countFail = document.createElement('span');
+    countFail.className = 'test-summary-count fail';
+    countFail.textContent = '未通过 ' + failed + (errors ? ' · 执行错误 ' + errors : '');
+    const note = document.createElement('span');
+    note.textContent = '每条用例都在全新命名空间中运行；失败不会阻止后续用例。';
+    testEl.summary.append(title, countPass, countFail, note);
+  }
+
+  function revealTestLine(lineNo) {
+    if (!host || typeof host.showCodeView !== 'function') return;
+    // 切到源码视图只改变左侧的显示方式，不改代码或文档身份。
+    host.showCodeView();
+    const runHighlight = () => {
+      const lineEl = document.querySelector('#codeLines .code-line[data-line="' + Number(lineNo) + '"]');
+      if (!lineEl) return;
+      document.querySelectorAll('#codeLines .test-coverage-hit').forEach((node) => node.classList.remove('test-coverage-hit'));
+      lineEl.classList.add('test-coverage-hit');
+      if (typeof lineEl.scrollIntoView === 'function') lineEl.scrollIntoView({ block: 'center' });
+      clearTimeout(testHitTimer);
+      testHitTimer = setTimeout(() => lineEl.classList.remove('test-coverage-hit'), 2400);
+    };
+    if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(runHighlight);
+    else setTimeout(runHighlight, 0);
+  }
+
+  function renderTestCoverage(result) {
+    if (!testEl.coverage) return;
+    const covered = Array.isArray(result.coveredLines) ? result.coveredLines : [];
+    const executable = Array.isArray(result.executableLines) ? result.executableLines : [];
+    const uncovered = Array.isArray(result.uncoveredLines) ? result.uncoveredLines : [];
+    const coveredCount = executable.filter((line) => covered.includes(line)).length;
+    testEl.coverage.hidden = false;
+    testEl.coverageMeta.textContent = coveredCount + ' / ' + executable.length + ' 个可执行行已执行';
+    testEl.uncovered.replaceChildren();
+    if (!uncovered.length) {
+      const ok = document.createElement('span');
+      ok.className = 'test-covered-all';
+      ok.textContent = '这次真实运行覆盖了所有可执行行。';
+      testEl.uncovered.append(ok);
+      return;
+    }
+    const sourceLines = String(host && host.state ? host.state.code || '' : '').split('\n');
+    uncovered.forEach((line) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'test-uncovered-line';
+      btn.dataset.line = String(line);
+      btn.title = '定位到左侧第 ' + line + ' 行';
+      const label = document.createElement('span');
+      label.textContent = '未覆盖 · 第 ' + line + ' 行';
+      const code = document.createElement('code');
+      const snippet = String(sourceLines[line - 1] || '').trim();
+      code.textContent = snippet || '（空行）';
+      btn.append(label, code);
+      btn.addEventListener('click', () => revealTestLine(line));
+      testEl.uncovered.append(btn);
+    });
+  }
+
+  function updateTestAvailability(hadResult) {
+    if (test.busy) { updateTestButtons(); return false; }
+    const code = String(host && host.state ? host.state.code || '' : '');
+    const id = runLanguage();
+    if (!code.trim()) {
+      setTestStatus('empty', '没有可测试的代码');
+      showTestMessage('编辑器里还没有可测试的代码。请先输入代码并确认用例，再运行本地测试。', 'warn');
+      updateTestButtons();
+      return true;
+    }
+    if (id !== 'python') {
+      setTestStatus('unavailable', '本地测试暂只支持 Python');
+      showTestMessage('当前语言是 ' + runLanguageName(id) + '。本地测试目前只支持 Python；本次没有执行任何测试，不会伪装成通过。', 'warn');
+      updateTestButtons();
+      return true;
+    }
+    if (test.preview && test.preview.error) {
+      setTestStatus('warning', '测试用例需要修正');
+      showTestMessage(test.preview.error, 'warn');
+      updateTestButtons();
+      return true;
+    }
+    const runtime = run.info && run.info.runtimes ? run.info.runtimes.python : null;
+    if (run.info && (!runtime || !runtime.available)) {
+      setTestStatus('unavailable', '未检测到 Python 3');
+      showTestMessage('未检测到本地 Python 3 运行时。请安装 Python 3 后重试；本次没有执行任何测试。', 'warn');
+      updateTestButtons();
+      return true;
+    }
+    if (test.status === 'empty' || test.status === 'unavailable' || test.status === 'warning') {
+      setTestStatus('idle', '尚未运行');
+      hideTestMessage();
+    }
+    if (hadResult) showTestMessage('代码、语言或测试用例已更改，上次测试结果已清除。请重新确认预览后再运行。', 'info');
+    updateTestButtons();
+    return false;
+  }
+
+  function onTestInputChanged() {
+    renderTestIdentity();
+    const hadVisibleResult = !!(test.result || (testEl.summary && !testEl.summary.hidden));
+    if (test.busy) {
+      const signature = currentTestSignature();
+      if (test.activeSig && test.activeSig !== signature) {
+        // 旧请求的结果落后了：递增序号后即使 IPC 返回也只会被丢弃。
+        test.seq += 1;
+        test.busy = false;
+        test.activeSig = '';
+        clearTestResult();
+        setTestStatus('stale', '输入已更改 · 旧测试结果已忽略');
+        showTestMessage('代码、语言或测试用例已更改，进行中的旧测试结果不会显示在新输入下。', 'warn');
+        renderTestPreview();
+        updateTestButtons();
+      }
+      return;
+    }
+    let clearedOldResult = false;
+    if (test.resultSig && test.resultSig !== currentTestSignature()) {
+      clearTestResult();
+      setTestStatus('idle', '尚未运行');
+      clearedOldResult = true;
+    }
+    renderTestPreview();
+    updateTestAvailability(clearedOldResult || (hadVisibleResult && clearedOldResult));
+  }
+
+  function syncTestsOnOpen() {
+    renderTestIdentity();
+    if (test.busy) { updateTestButtons(); return; }
+    if (test.resultSig && test.resultSig !== currentTestSignature()) {
+      clearTestResult();
+      setTestStatus('idle', '尚未运行');
+      renderTestPreview();
+      updateTestAvailability(true);
+      return;
+    }
+    updateTestAvailability(false);
+  }
+
+  async function executeTests() {
+    if (test.busy) return;
+    test.preview = parseTestCases(testEl.cases ? testEl.cases.value : '');
+    renderTestIdentity();
+    if (updateTestAvailability(false)) return;
+    if (!window.api || typeof window.api.runLocalTests !== 'function') {
+      setTestStatus('error', '本地测试服务不可用');
+      showTestMessage('当前环境无法调用本地测试服务，本次没有执行测试。', 'error');
+      updateTestButtons();
+      return;
+    }
+    const signature = currentTestSignature();
+    const casesSnapshot = test.preview.cases.map((item) => ({ name: item.name, expression: item.expression, expected: item.expected }));
+    test.seq += 1;
+    const seq = test.seq;
+    test.busy = true;
+    test.activeSig = signature;
+    clearTestResult();
+    hideTestMessage();
+    setTestStatus('running', '正在本地运行测试…');
+    renderTestPreview();
+    updateTestButtons();
+    let response = null;
+    let transportError = '';
+    try {
+      response = await window.api.runLocalTests({ language: 'python', code: String(host.state.code || ''), tests: casesSnapshot });
+    } catch (err) {
+      transportError = err && err.message ? err.message : '无法连接本地测试服务';
+    }
+    if (seq !== test.seq) return;
+    test.busy = false;
+    test.activeSig = '';
+    if (currentTestSignature() !== signature) {
+      clearTestResult();
+      setTestStatus('stale', '输入已更改 · 旧测试结果已忽略');
+      showTestMessage('代码、语言或测试用例已更改，刚返回的旧测试结果已被丢弃。', 'warn');
+      renderTestPreview();
+      updateTestButtons();
+      return;
+    }
+    if (transportError || !response || response.ok !== true) {
+      const code = response && response.code ? response.code : '';
+      const message = transportError || (response && response.message) || '本地测试运行失败，没有得到结果。';
+      clearTestResult();
+      if (code === 'TEST_TIMEOUT') setTestStatus('timeout', '运行超时 · 未得到完整结果');
+      else if (code === 'UNSUPPORTED_LANGUAGE' || code === 'RUNTIME_UNAVAILABLE') setTestStatus('unavailable', '当前无法运行本地测试');
+      else setTestStatus('error', '测试运行失败');
+      showTestMessage(message, code === 'TEST_TIMEOUT' ? 'warn' : 'error');
+      renderTestPreview();
+      updateTestButtons();
+      return;
+    }
+    if (!Array.isArray(response.results) || response.results.length !== casesSnapshot.length) {
+      clearTestResult();
+      setTestStatus('error', '测试结果不完整');
+      showTestMessage('本地测试返回的结果与预览用例数量不一致，未采用不完整的结果。', 'error');
+      renderTestPreview();
+      updateTestButtons();
+      return;
+    }
+    test.result = response;
+    test.resultSig = signature;
+    const passed = response.results.filter((entry) => entry && entry.passed === true).length;
+    const allPassed = passed === response.results.length;
+    setTestStatus(allPassed ? 'success' : 'error', allPassed ? '全部通过' : (passed + ' 通过 / ' + (response.results.length - passed) + ' 未通过'));
+    if (testEl.meta) {
+      const runtime = response.runtime || {};
+      testEl.meta.hidden = false;
+      testEl.meta.textContent = (runtime.label || 'Python') + (runtime.version ? ' ' + runtime.version : '') + ' · ' + (Number(response.durationMs) || 0) + ' ms';
+    }
+    renderTestPreview();
+    renderTestSummary(response);
+    renderTestCoverage(response);
+    updateTestButtons();
+  }
+
+  function bindTests() {
+    testEl.tab = document.getElementById('tab-tests');
+    testEl.cases = document.getElementById('testCases');
+    testEl.preview = document.getElementById('testPreview');
+    testEl.previewMeta = document.getElementById('testPreviewMeta');
+    testEl.btn = document.getElementById('btnRunTests');
+    testEl.btnText = document.getElementById('testBtnText');
+    testEl.state = document.getElementById('testRunState');
+    testEl.stateText = document.getElementById('testStateText');
+    testEl.meta = document.getElementById('testMeta');
+    testEl.message = document.getElementById('testMessage');
+    testEl.summary = document.getElementById('testSummary');
+    testEl.coverage = document.getElementById('testCoverageCard');
+    testEl.coverageMeta = document.getElementById('testCoverageMeta');
+    testEl.uncovered = document.getElementById('testUncovered');
+    testEl.langPill = document.getElementById('testLanguagePill');
+    testEl.runtimePill = document.getElementById('testRuntimePill');
+    if (!testEl.btn || !testEl.cases) return;
+    testEl.cases.value = TEST_SAMPLE_TEXT;
+    testEl.cases.addEventListener('input', onTestInputChanged);
+    testEl.btn.addEventListener('click', executeTests);
+    const fill = document.getElementById('btnTestFillSample');
+    if (fill) {
+      fill.addEventListener('click', () => {
+        testEl.cases.value = TEST_SAMPLE_TEXT;
+        testEl.cases.dispatchEvent(new Event('input', { bubbles: true }));
+        testEl.cases.focus();
+      });
+    }
+    const tabs = document.getElementById('rightTabs');
+    if (tabs) {
+      tabs.addEventListener('click', (event) => {
+        const target = event.target && event.target.closest ? event.target.closest('.tab[data-tab="tests"]') : null;
+        if (!target) return;
+        setTimeout(syncTestsOnOpen, 0);
+      });
+    }
+    document.addEventListener('codelens:document-changed', onTestInputChanged);
+    renderTestIdentity();
+    renderTestPreview();
+    setTestStatus('idle', '尚未运行');
+  }
+
   function bind() {
     if (el.prev) el.prev.addEventListener('click', () => move(-1));
     if (el.next) el.next.addEventListener('click', () => move(1));
@@ -1296,6 +1760,7 @@
     el.content = document.getElementById('explainContent');
     bind();
     bindRun();
+    bindTests();
     onExplainRender();
   }
 

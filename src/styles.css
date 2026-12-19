@@ -1436,3 +1436,154 @@ a:hover { text-decoration: underline; }
   .run-results { grid-template-columns: 1fr; }
   .run-terminal { max-height: 150px; }
 }
+
+/* Day 8 — 本地测试：先预览，再由本机 Python 真实执行 */
+.test-hero { margin-bottom: 10px; }
+.test-input-card { padding-bottom: 10px; }
+.test-cases {
+  min-height: 92px;
+  max-height: 128px;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.58;
+  resize: vertical;
+}
+.test-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 11px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-soft);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.test-preview-head span:last-child { color: var(--faint); font-size: 10.5px; font-weight: 400; }
+.test-preview { display: grid; gap: 6px; margin-top: 8px; }
+.test-preview-empty {
+  padding: 10px 12px;
+  border: 1px dashed var(--line-soft);
+  border-radius: 9px;
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 1.6;
+}
+.test-preview-empty.is-error { border-color: rgba(251, 113, 133, 0.32); color: var(--red); background: rgba(251, 113, 133, 0.04); }
+.test-case-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 7px 9px;
+  border: 1px solid var(--line-soft);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.018);
+}
+.test-case-row.status-pass { border-color: rgba(52, 211, 153, 0.22); background: rgba(52, 211, 153, 0.035); }
+.test-case-row.status-fail { border-color: rgba(251, 113, 133, 0.3); background: rgba(251, 113, 133, 0.045); }
+.test-case-index {
+  flex: 0 0 auto;
+  min-width: 20px;
+  margin-top: 1px;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+.test-case-main { min-width: 0; flex: 1; }
+.test-case-title { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.test-case-title strong { color: var(--text-1); font-size: 11.5px; font-weight: 600; }
+.test-case-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.1);
+  color: var(--faint);
+  font-size: 9.5px;
+  line-height: 1.55;
+}
+.test-case-row.status-pass .test-case-status { color: var(--green); background: rgba(52, 211, 153, 0.1); }
+.test-case-row.status-fail .test-case-status { color: var(--red); background: rgba(251, 113, 133, 0.1); }
+.test-case-expr {
+  display: block;
+  margin-top: 3px;
+  color: var(--accent-2);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.test-case-detail {
+  margin-top: 2px;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.test-case-row.status-fail .test-case-detail { color: var(--amber); }
+.test-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid rgba(52, 211, 153, 0.2);
+  border-radius: 10px;
+  background: rgba(52, 211, 153, 0.04);
+  color: var(--text-2);
+  font-size: 11.5px;
+}
+.test-summary.has-fail { border-color: rgba(251, 113, 133, 0.24); background: rgba(251, 113, 133, 0.04); }
+.test-summary strong { color: var(--text-1); }
+.test-summary-count {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.08);
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+.test-summary-count.pass { color: var(--green); background: rgba(52, 211, 153, 0.1); }
+.test-summary-count.fail { color: var(--red); background: rgba(251, 113, 133, 0.1); }
+.test-coverage-card {
+  margin-top: 9px;
+  padding: 10px 11px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.014);
+}
+.test-coverage-card .run-card-head { margin-bottom: 7px; }
+.test-coverage-legend { color: var(--faint); font-size: 10px; }
+.test-uncovered { display: flex; flex-wrap: wrap; gap: 6px; }
+.test-uncovered-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid rgba(251, 191, 36, 0.26);
+  border-radius: 7px;
+  background: rgba(251, 191, 36, 0.055);
+  color: var(--amber);
+  font-family: var(--mono);
+  font-size: 10px;
+  cursor: pointer;
+}
+.test-uncovered-line:hover { background: rgba(251, 191, 36, 0.12); border-color: rgba(251, 191, 36, 0.48); }
+.test-uncovered-line code { color: var(--text-2); font-size: 10px; max-width: 310px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.test-covered-all {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: rgba(52, 211, 153, 0.07);
+  color: var(--green);
+  font-size: 10.5px;
+}
+.test-coverage-note { margin-top: 7px; color: var(--faint); font-size: 10px; line-height: 1.55; }
+.code-line.test-coverage-hit { background: rgba(251, 191, 36, 0.15) !important; box-shadow: inset 3px 0 0 var(--amber); }

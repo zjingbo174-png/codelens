@@ -135,6 +135,7 @@
           <button class="tab" data-tab="explain">讲解</button>
           <button class="tab" data-tab="debug">调试<span class="tab-dot" id="debugDot"></span></button>
           <button class="tab" data-tab="run">运行</button>
+          <button class="tab" data-tab="tests">测试</button>
         </nav>
         <button class="ai-chip" id="aiChip" title="AI 连接状态">
           <span class="ai-dot"></span><span id="aiChipText">本地模式</span>
@@ -346,6 +347,59 @@
               </div>
               <pre class="run-terminal" id="runStderr"></pre>
             </section>
+          </div>
+        </section>
+
+        <section class="tab-page" id="tab-tests">
+          <div class="run-hero test-hero">
+            <div class="run-hero-copy">
+              <div class="box-title">LOCAL TESTS</div>
+              <h2>先预览用例，再让它们跑</h2>
+              <p>用例只在你点击「运行测试」后，由本机 Python 对当前代码逐条真实执行。不调用 AI，不自动执行，也不会改动编辑器、讲解或运行结果。</p>
+            </div>
+            <div class="run-identity">
+              <span class="run-language-pill" id="testLanguagePill">等待解析</span>
+              <span class="run-runtime-pill" id="testRuntimePill">Python 本地运行时</span>
+            </div>
+          </div>
+
+          <div class="run-input-card test-input-card">
+            <div class="run-card-head">
+              <label for="testCases">测试用例预览 <span>JSON 数组 · 先确认再运行</span></label>
+              <button class="run-text-btn" id="btnTestFillSample" type="button">填入示例用例</button>
+            </div>
+            <textarea id="testCases" class="run-stdin test-cases" rows="6" spellcheck="false" autocomplete="off" placeholder="[&#10;  { &quot;name&quot;: &quot;用例名称&quot;, &quot;expression&quot;: &quot;函数调用或表达式&quot;, &quot;expected&quot;: &quot;期望值&quot; }&#10;]"></textarea>
+            <div class="run-hint">每条用例包含名称、表达式和 JSON 期望值。示例针对默认的冒泡排序；修改代码或用例后，旧的测试结果会立即失效。最多 50 条，单次最长 12 秒。</div>
+
+            <div class="test-preview-head">
+              <span>预览清单</span>
+              <span id="testPreviewMeta">0 条用例 · 尚未运行</span>
+            </div>
+            <div class="test-preview" id="testPreview"></div>
+          </div>
+
+          <div class="run-control-row">
+            <button class="btn primary run-btn" id="btnRunTests" type="button" disabled>
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+              <span id="testBtnText">运行测试</span>
+            </button>
+            <div class="run-state" id="testRunState" data-state="idle" role="status" aria-live="polite">
+              <span class="run-state-dot"></span><span id="testStateText">尚未运行</span>
+            </div>
+            <div class="run-meta" id="testMeta" hidden></div>
+          </div>
+
+          <div class="run-message" id="testMessage" hidden role="alert"></div>
+
+          <div class="test-summary" id="testSummary" hidden></div>
+
+          <div class="test-coverage-card" id="testCoverageCard" hidden>
+            <div class="run-card-head">
+              <label>真实行覆盖 <span id="testCoverageMeta"></span></label>
+              <span class="test-coverage-legend">本地实测 · 点击行号定位</span>
+            </div>
+            <div class="test-uncovered" id="testUncovered"></div>
+            <div class="test-coverage-note">未覆盖不代表代码错误，只表示这一次确认的用例没有执行到那些行。</div>
           </div>
         </section>
       </div>

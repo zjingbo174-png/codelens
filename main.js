@@ -1086,6 +1086,177 @@ async function runJavaScriptTrace(payload) {
 }
 
 // ---------------------------------------------------------------------------
+// Local tests (Day 8)
+// The renderer submits source + explicit local cases. The first supported
+// language is Python; each case runs in a fresh namespace against the same
+// source, and lines are collected only from real interpreter trace events.
+// Nothing here calls AI, rewrites the editor, or changes run/trace state.
+// ---------------------------------------------------------------------------
+const TEST_SUPPORTED = ['python'];
+const TEST_MAX_CASES = 50;
+const TEST_MAX_CONFIG_CHARS = 120000;
+const TEST_TIMEOUT_MS = 12000;
+const TEST_MAX_ACTIVE = 2;
+let activeTestRuns = 0;
+
+function pythonTestRunnerPath() {
+  if (app.isPackaged) {
+    const unpacked = path.join(process.resourcesPath, 'app.asar.unpacked', 'scripts', 'py-test-runner.py');
+    if (fs.existsSync(unpacked)) return unpacked;
+  }
+  return path.join(__dirname, 'scripts', 'py-test-runner.py');
+}
+
+function validateLocalTestPayload(payload) {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  if (typeof p.language !== 'string' || typeof p.code !== 'string' || !Array.isArray(p.tests)) {
+    return { error: { ok: false, code: 'INVALID_REQUEST', message: '测试请求无效：需要语言、代码和测试用例数组。' } };
+  }
+  if (!TEST_SUPPORTED.includes(p.language)) {
+    return { error: { ok: false, code: 'UNSUPPORTED_LANGUAGE', message: '本地测试暂只支持 Python；本次没有执行任何测试。' } };
+  }
+  if (!p.code.trim()) return { error: { ok: false, code: 'EMPTY_CODE', message: '编辑器里还没有可测试的代码。' } };
+  if (p.code.length > RUN_MAX_CODE_CHARS) {
+    return { error: { ok: false, code: 'CODE_TOO_LARGE', message: `代码超过 ${RUN_MAX_CODE_CHARS} 字符上限；本次没有执行测试。` } };
+  }
+  if (!p.tests.length || p.tests.length > TEST_MAX_CASES) {
+    return { error: { ok: false, code: 'INVALID_TESTS', message: `请提供 1 到 ${TEST_MAX_CASES} 条测试用例。` } };
+  }
+  const tests = [];
+  for (let i = 0; i < p.tests.length; i++) {
+    const t = p.tests[i];
+    if (!t || typeof t !== 'object' || typeof t.name !== 'string' || typeof t.expression !== 'string' ||
+        !t.name.trim() || !t.expression.trim() || !Object.prototype.hasOwnProperty.call(t, 'expected')) {
+      return { error: { ok: false, code: 'INVALID_TESTS', message: `第 ${i + 1} 条用例无效：需要名称、表达式和期望值（expected）。` } };
+    }
+    if (t.name.length > 100 || t.expression.length > 2000) {
+      return { error: { ok: false, code: 'INVALID_TESTS', message: `第 ${i + 1} 条用例过长：名称最多 100 字，表达式最多 2000 字。` } };
+    }
+    tests.push({ name: t.name.trim(), expression: t.expression.trim(), expected: t.expected });
+  }
+  let serialized;
+  try { serialized = JSON.stringify({ language: p.language, code: p.code, tests }); } catch {
+    return { error: { ok: false, code: 'INVALID_TESTS', message: '测试用例的期望值必须是可序列化的 JSON 值。' } };
+  }
+  if (serialized.length > TEST_MAX_CONFIG_CHARS) {
+    return { error: { ok: false, code: 'TESTS_TOO_LARGE', message: `测试配置超过 ${TEST_MAX_CONFIG_CHARS} 字符上限；本次没有执行测试。` } };
+  }
+  return { language: p.language, code: p.code, tests };
+}
+
+async function runLocalTests(payload) {
+  const validated = validateLocalTestPayload(payload);
+  if (validated.error) return validated.error;
+  if (activeTestRuns >= TEST_MAX_ACTIVE) {
+    return { ok: false, code: 'TOO_MANY_TEST_RUNS', message: `同时进行的本地测试已达上限（${TEST_MAX_ACTIVE} 个），请稍后再试。` };
+  }
+  activeTestRuns += 1;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codelens-test-'));
+  const configPath = path.join(dir, 'tests-input.json');
+  const resultPath = path.join(dir, 'tests-result.json');
+  try {
+    const python = await detectPythonRuntime();
+    if (!python) {
+      return { ok: false, code: 'RUNTIME_UNAVAILABLE', message: '未检测到本地 Python 3 运行时。请安装 Python 3 后重试；本次没有执行测试。' };
+    }
+    fs.writeFileSync(configPath, JSON.stringify(validated), 'utf8');
+    const startedAt = Date.now();
+    const outcome = await new Promise((resolve) => {
+      let child = null;
+      let settled = false;
+      let timedOut = false;
+      let graceTimer = null;
+      let timer = null;
+      const stdout = createRunOutputCollector(RUN_MAX_OUTPUT_BYTES);
+      const stderr = createRunOutputCollector(RUN_MAX_OUTPUT_BYTES);
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        if (graceTimer) clearTimeout(graceTimer);
+        resolve(value);
+      };
+      const timeoutResult = () => ({
+        ok: false,
+        code: 'TEST_TIMEOUT',
+        message: `本地测试运行超过 ${TEST_TIMEOUT_MS / 1000} 秒，已终止测试进程；没有得到完整结果。`,
+        stdout: stdout.text(), stderr: stderr.text(),
+      });
+      try {
+        child = spawn(python.command, python.prefixArgs.concat(['-I', '-u', '-X', 'utf8', pythonTestRunnerPath(), configPath, resultPath]), {
+          cwd: dir,
+          env: Object.assign({}, process.env, { PYTHONDONTWRITEBYTECODE: '1', PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }),
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      } catch (err) {
+        finish({ ok: false, code: 'TEST_RUN_FAILED', message: '无法启动本地测试：' + (err && err.message ? err.message : '未知错误') });
+        return;
+      }
+      child.stdout.on('data', (chunk) => stdout.push(chunk));
+      child.stderr.on('data', (chunk) => stderr.push(chunk));
+      child.on('error', (err) => {
+        finish({ ok: false, code: 'TEST_RUN_FAILED', message: '无法启动本地测试：' + (err && err.message ? err.message : '未知错误') });
+      });
+      child.on('close', (exitCode) => {
+        if (timedOut) {
+          finish(timeoutResult());
+          return;
+        }
+        let data = null;
+        try { data = JSON.parse(fs.readFileSync(resultPath, 'utf8')); } catch { /* 下方统一报错 */ }
+        if (!data || typeof data !== 'object') {
+          finish({
+            ok: false, code: 'TEST_RUN_FAILED',
+            message: `本地测试没有返回可读取的结果（退出码 ${typeof exitCode === 'number' ? exitCode : -1}）。`,
+            exitCode: typeof exitCode === 'number' ? exitCode : -1,
+            stdout: stdout.text(), stderr: stderr.text(),
+          });
+          return;
+        }
+        if (data.ok !== true) {
+          finish({
+            ok: false,
+            code: typeof data.code === 'string' ? data.code : 'TEST_RUN_FAILED',
+            message: typeof data.message === 'string' ? data.message : '本地测试运行失败。',
+            exitCode: typeof exitCode === 'number' ? exitCode : -1,
+          });
+          return;
+        }
+        if (!Array.isArray(data.results) || !Array.isArray(data.coveredLines) || !Array.isArray(data.executableLines)) {
+          finish({ ok: false, code: 'TEST_RUN_FAILED', message: '本地测试结果格式无效，未采用不可信的部分结果。' });
+          return;
+        }
+        const covered = data.coveredLines.filter((n) => Number.isInteger(n) && n > 0);
+        const executable = data.executableLines.filter((n) => Number.isInteger(n) && n > 0);
+        const uncovered = executable.filter((n) => !covered.includes(n));
+        finish({
+          ok: true,
+          language: 'python',
+          runtime: { label: 'Python', version: python.version },
+          results: data.results,
+          coveredLines: covered,
+          executableLines: executable,
+          uncoveredLines: uncovered,
+          exitCode: typeof exitCode === 'number' ? exitCode : 1,
+          durationMs: Date.now() - startedAt,
+        });
+      });
+      timer = setTimeout(() => {
+        if (settled || timedOut) return;
+        timedOut = true;
+        terminateRunProcess(child);
+        graceTimer = setTimeout(() => finish(timeoutResult()), RUN_KILL_GRACE_MS);
+      }, TEST_TIMEOUT_MS);
+    });
+    return outcome;
+  } finally {
+    activeTestRuns -= 1;
+    cleanupRunDir(dir);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // IPC
 // ---------------------------------------------------------------------------
 ipcMain.handle('run:info', async () => {
@@ -1110,6 +1281,7 @@ ipcMain.handle('run:execute', async (_evt, payload) => runUserCode(payload));
 ipcMain.handle('run:cancel', async (_evt, requestId) => cancelRunRequest(requestId));
 ipcMain.handle('trace:python', async (_evt, payload) => runPythonTrace(payload));
 ipcMain.handle('trace:javascript', async (_evt, payload) => runJavaScriptTrace(payload));
+ipcMain.handle('test:run', async (_evt, payload) => runLocalTests(payload));
 
 ipcMain.handle('config:get', () => publicConfig());
 
