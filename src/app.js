@@ -115,7 +115,7 @@ public class BinarySearch {
     pendingExplainLine: 0,
     busy: false,
     runId: 0,
-    ocr: { text: '', busy: false, warm: false },
+    ocr: { text: '', busy: false, warm: false, image: null, crop: null, zoom: 1, requestId: 0 },
     sampleIndex: 0,
     ready: false,
     aiBusy: false,
@@ -131,6 +131,9 @@ public class BinarySearch {
   let explainPaintTimer = null;
   const EDITOR_PREFS_KEY = 'codelens.editor-prefs.v1';
   let editorPrefs = { fontSize: 13.5, wrap: false };
+  // D24: OCR injection seam used only by deterministic local acceptance tests.
+  let ocrTransport = null;
+  let ocrDrag = null;
 
   const dom = {};
 
@@ -145,6 +148,8 @@ public class BinarySearch {
       'editorGutter', 'editorHighlight', 'btnAnalyze', 'footMeta',
       'dropZone', 'fileInput', 'btnPickImage', 'btnPasteImage', 'ocrResult', 'ocrText',
       'ocrBadge', 'btnOcrCancel', 'btnOcrFix', 'btnOcrUse', 'ocrLoading',
+      'ocrCropPanel', 'btnOcrZoomOut', 'btnOcrZoomIn', 'ocrZoomLabel', 'btnOcrCropClear',
+      'ocrCropViewport', 'ocrCropStage', 'ocrCropImage', 'ocrCropBox', 'ocrCropBoxLabel', 'ocrCropInfo',
       'overviewEmpty', 'overviewContent', 'ovLang', 'ovMeta', 'ovAiBadge', 'ovSummary',
       'ovConcepts', 'btnExplainAll', 'btnDebugAll', 'ovStructCount', 'structure', 'moduleDetail',
       'explainTarget', 'btnRegenExplain', 'btnExport', 'btnDebug', 'explainMeta',
@@ -1949,6 +1954,198 @@ public class BinarySearch {
       .join('\n');
   }
 
+  // D24: image-pixel cropping. The preview can be zoomed and scrolled, but a crop rectangle
+  // is always stored in the original image's pixel coordinates, then rasterized on a canvas.
+  function loadOcrPreviewImage(dataUrl) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        if (!img.naturalWidth || !img.naturalHeight) reject(new Error('图片尺寸无效'));
+        else resolve({ width: img.naturalWidth, height: img.naturalHeight });
+      };
+      img.onerror = () => reject(new Error('图片无法解码，请换一张 PNG / JPG / WebP 图片'));
+      img.src = dataUrl;
+    });
+  }
+
+  function clampOcrNumber(value, min, max) {
+    return Math.max(min, Math.min(max, value));
+  }
+
+  function normalizeOcrCrop(a, b, image) {
+    const left = clampOcrNumber(Math.floor(Math.min(a.x, b.x)), 0, image.width);
+    const top = clampOcrNumber(Math.floor(Math.min(a.y, b.y)), 0, image.height);
+    const right = clampOcrNumber(Math.ceil(Math.max(a.x, b.x)), 0, image.width);
+    const bottom = clampOcrNumber(Math.ceil(Math.max(a.y, b.y)), 0, image.height);
+    return { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+  }
+
+  function ocrPointFromPointer(e) {
+    const image = state.ocr.image;
+    if (!image) return null;
+    const rect = dom.ocrCropStage.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    return {
+      x: clampOcrNumber((e.clientX - rect.left) / rect.width * image.width, 0, image.width),
+      y: clampOcrNumber((e.clientY - rect.top) / rect.height * image.height, 0, image.height),
+    };
+  }
+
+  function ocrFitScale() {
+    const image = state.ocr.image;
+    if (!image) return 1;
+    const available = dom.ocrCropViewport.clientWidth - 24;
+    return available > 40 ? Math.min(1, available / image.width) : 1;
+  }
+
+  function renderOcrCropStage() {
+    const image = state.ocr.image;
+    if (!image) return;
+    const zoom = state.ocr.zoom || 1;
+    dom.ocrCropStage.style.width = `${image.width * zoom}px`;
+    dom.ocrCropStage.style.height = `${image.height * zoom}px`;
+    dom.ocrZoomLabel.textContent = `${Math.round(zoom * 100)}%`;
+    renderOcrCropOverlay();
+  }
+
+  function renderOcrCropOverlay() {
+    const image = state.ocr.image;
+    const crop = state.ocr.crop;
+    if (!image || !crop || crop.width <= 0 || crop.height <= 0) {
+      dom.ocrCropBox.hidden = true;
+      dom.ocrCropInfo.textContent = image ? `尚未框选 · 当前识别整张图片（${image.width} × ${image.height} px）` : '尚未框选';
+      return;
+    }
+    const zoom = state.ocr.zoom || 1;
+    dom.ocrCropBox.hidden = false;
+    dom.ocrCropBox.style.left = `${crop.x * zoom}px`;
+    dom.ocrCropBox.style.top = `${crop.y * zoom}px`;
+    dom.ocrCropBox.style.width = `${crop.width * zoom}px`;
+    dom.ocrCropBox.style.height = `${crop.height * zoom}px`;
+    dom.ocrCropBoxLabel.textContent = `${crop.width} × ${crop.height} px`;
+    dom.ocrCropInfo.textContent = `已选原图像素 ${crop.x}, ${crop.y} 起 ${crop.width} × ${crop.height} · 只识别框内代码`;
+  }
+
+  function setOcrZoom(next) {
+    if (!state.ocr.image) return;
+    const fit = ocrFitScale();
+    const zoom = clampOcrNumber(next, Math.max(0.1, fit * 0.5), Math.max(4, fit * 4));
+    state.ocr.zoom = zoom;
+    renderOcrCropStage();
+  }
+
+  function changeOcrZoom(factor) {
+    if (!state.ocr.image) return;
+    setOcrZoom((state.ocr.zoom || 1) * factor);
+  }
+
+  function imageCropToDataUrl(imageEl, crop) {
+    const canvas = document.createElement('canvas');
+    canvas.width = crop.width;
+    canvas.height = crop.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(imageEl, crop.x, crop.y, crop.width, crop.height, 0, 0, crop.width, crop.height);
+    return canvas.toDataURL('image/png');
+  }
+
+  function invokeOcr(dataUrl, meta) {
+    if (ocrTransport) return Promise.resolve().then(() => ocrTransport(dataUrl, meta));
+    return window.api.ocr(dataUrl);
+  }
+
+  function resetOcrView(showDropZone) {
+    state.ocr.requestId += 1;
+    state.ocr.busy = false;
+    state.ocr.image = null;
+    state.ocr.crop = null;
+    state.ocr.text = '';
+    ocrDrag = null;
+    dom.ocrCropPanel.hidden = true;
+    dom.ocrCropBox.hidden = true;
+    dom.ocrCropImage.removeAttribute('src');
+    dom.ocrResult.hidden = true;
+    dom.ocrLoading.hidden = true;
+    dom.ocrText.value = '';
+    if (showDropZone) dom.dropZone.hidden = false;
+  }
+
+  async function recognizeOcrRegion(crop) {
+    const image = state.ocr.image;
+    if (!image) return;
+    const token = ++state.ocr.requestId;
+    state.ocr.busy = true;
+    state.ocr.crop = crop || null;
+    state.ocr.text = '';
+    renderOcrCropOverlay();
+    dom.ocrResult.hidden = true;
+    dom.ocrLoading.hidden = false;
+    try {
+      const regionLabel = crop ? `裁剪 ${crop.width} × ${crop.height} px` : `整图 ${image.width} × ${image.height} px`;
+      const dataUrl = crop ? imageCropToDataUrl(dom.ocrCropImage, crop) : image.dataUrl;
+      const data = await invokeOcr(dataUrl, { crop: crop ? { ...crop } : null, source: 'renderer-crop', regionLabel });
+      if (token !== state.ocr.requestId) return;
+      const text = data && data.code && String(data.code).trim() ? data.code : reconstructOcr(data || {});
+      if (!text.trim()) throw new Error(crop ? '这个选区没有识别到文字，请调整选区或取消裁剪试试' : '没有识别到文字，请换一张更清晰的截图');
+      state.ocr.text = text;
+      dom.ocrText.value = text;
+      dom.ocrBadge.textContent = `识别完成 · ${linesCount(text)} 行 · ${data.engine === 'tesseract' ? 'Tesseract' : '系统 OCR'} · ${regionLabel}`;
+      dom.ocrResult.hidden = false;
+      dom.dropZone.hidden = true;
+    } catch (err) {
+      if (token !== state.ocr.requestId) return;
+      toast(cleanErr(err), 'err', 5200);
+      dom.ocrResult.hidden = true;
+      // A failed full-image decode/OCR offers the picker again; a failed crop keeps the preview for another drag.
+      if (!crop) dom.dropZone.hidden = false;
+    } finally {
+      if (token === state.ocr.requestId) {
+        state.ocr.busy = false;
+        dom.ocrLoading.hidden = true;
+      }
+    }
+  }
+
+  function onOcrPointerDown(e) {
+    if (e.button !== 0 || !state.ocr.image || state.ocr.busy) return;
+    const point = ocrPointFromPointer(e);
+    if (!point) return;
+    ocrDrag = { pointerId: e.pointerId, start: point };
+    state.ocr.crop = null;
+    renderOcrCropOverlay();
+    e.preventDefault();
+  }
+
+  function onOcrPointerMove(e) {
+    if (!ocrDrag || e.pointerId !== ocrDrag.pointerId || !state.ocr.image) return;
+    const point = ocrPointFromPointer(e);
+    if (!point) return;
+    state.ocr.crop = normalizeOcrCrop(ocrDrag.start, point, state.ocr.image);
+    renderOcrCropOverlay();
+    e.preventDefault();
+  }
+
+  function finishOcrPointerDrag(e, cancelled) {
+    if (!ocrDrag || (e && e.pointerId !== undefined && e.pointerId !== ocrDrag.pointerId)) return;
+    const drag = ocrDrag;
+    ocrDrag = null;
+    if (cancelled || !state.ocr.image) {
+      state.ocr.crop = null;
+      renderOcrCropOverlay();
+      return;
+    }
+    const point = e ? ocrPointFromPointer(e) : drag.start;
+    const crop = normalizeOcrCrop(drag.start, point || drag.start, state.ocr.image);
+    state.ocr.crop = crop;
+    renderOcrCropOverlay();
+    if (crop.width < 2 || crop.height < 2) {
+      state.ocr.crop = null;
+      renderOcrCropOverlay();
+      toast('选区太小，请拖大一些再识别', 'warn', 2400);
+      return;
+    }
+    recognizeOcrRegion(crop);
+  }
+
   async function handleImageFile(file) {
     if (!file) return;
     if (!/^image\//.test(file.type)) {
@@ -1959,9 +2156,15 @@ public class BinarySearch {
       toast('图片太大（超过 12MB），请压缩后再试', 'warn');
       return;
     }
+    const loadToken = ++state.ocr.requestId;
     state.ocr.busy = true;
+    state.ocr.image = null;
+    state.ocr.crop = null;
+    state.ocr.text = '';
+    ocrDrag = null;
     switchSourceTab('image');
     dom.dropZone.hidden = true;
+    dom.ocrCropPanel.hidden = true;
     dom.ocrResult.hidden = true;
     dom.ocrLoading.hidden = false;
     try {
@@ -1971,21 +2174,32 @@ public class BinarySearch {
         reader.onerror = () => reject(new Error('读取图片失败'));
         reader.readAsDataURL(file);
       });
-      const data = await window.api.ocr(dataUrl);
-      const text = data.code && String(data.code).trim() ? data.code : reconstructOcr(data);
-      if (!text.trim()) throw new Error('没有识别到文字，请换一张更清晰的截图');
-      state.ocr.text = text;
-      dom.ocrText.value = text;
-      dom.ocrBadge.textContent = `识别完成 · ${linesCount(text)} 行 · ${data.engine === 'tesseract' ? 'Tesseract' : '系统 OCR'}`;
-      dom.ocrResult.hidden = false;
-      dom.dropZone.hidden = true;
+      const dimensions = await loadOcrPreviewImage(dataUrl);
+      if (loadToken !== state.ocr.requestId) return;
+      state.ocr.image = {
+        dataUrl,
+        width: dimensions.width,
+        height: dimensions.height,
+        name: file.name || 'screenshot',
+        type: file.type || 'image/png',
+        size: file.size || 0,
+      };
+      state.ocr.crop = null;
+      dom.ocrCropImage.src = dataUrl;
+      dom.ocrCropPanel.hidden = false;
+      dom.ocrCropViewport.scrollLeft = 0;
+      dom.ocrCropViewport.scrollTop = 0;
+      state.ocr.zoom = ocrFitScale();
+      renderOcrCropStage();
+      await recognizeOcrRegion(null);
     } catch (err) {
+      if (loadToken !== state.ocr.requestId) return;
       toast(cleanErr(err), 'err', 5200);
-      dom.dropZone.hidden = false;
-      dom.ocrResult.hidden = true;
-    } finally {
       state.ocr.busy = false;
       dom.ocrLoading.hidden = true;
+      dom.dropZone.hidden = false;
+      dom.ocrCropPanel.hidden = true;
+      dom.ocrResult.hidden = true;
     }
   }
 
@@ -2591,9 +2805,21 @@ public class BinarySearch {
       }).catch(() => {});
     });
     dom.btnOcrCancel.addEventListener('click', () => {
-      dom.ocrResult.hidden = true;
-      dom.dropZone.hidden = false;
+      resetOcrView(true);
     });
+    dom.btnOcrZoomOut.addEventListener('click', () => changeOcrZoom(0.8));
+    dom.btnOcrZoomIn.addEventListener('click', () => changeOcrZoom(1.25));
+    dom.btnOcrCropClear.addEventListener('click', () => {
+      if (!state.ocr.image) return;
+      ocrDrag = null;
+      state.ocr.crop = null;
+      renderOcrCropOverlay();
+      recognizeOcrRegion(null);
+    });
+    dom.ocrCropStage.addEventListener('pointerdown', onOcrPointerDown);
+    window.addEventListener('pointermove', onOcrPointerMove, { passive: false });
+    window.addEventListener('pointerup', (e) => finishOcrPointerDrag(e, false));
+    window.addEventListener('pointercancel', (e) => finishOcrPointerDrag(e, true));
     dom.btnOcrUse.addEventListener('click', useOcrText);
     dom.btnOcrFix.addEventListener('click', fixOcrText);
 
@@ -2861,6 +3087,7 @@ public class BinarySearch {
       jumpToLine: handleCodeLineClick,
       captureAll,
       setLevel,
+      setOcrTransport: (handler) => { ocrTransport = typeof handler === 'function' ? handler : null; return true; },
       testOcr: async (dataUrl) => {
         const data = await window.api.ocr(dataUrl);
         return {

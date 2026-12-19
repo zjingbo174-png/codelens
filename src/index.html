@@ -116,6 +116,27 @@
             </div>
             <input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp,image/bmp" hidden />
           </div>
+          <div class="ocr-crop-panel" id="ocrCropPanel" hidden>
+            <div class="ocr-crop-head">
+              <div>
+                <div class="ocr-crop-title">圈定要识别的代码</div>
+                <div class="ocr-crop-tip">在图片上拖拽框选 · 只识别框内像素，原图不改写</div>
+              </div>
+              <div class="ocr-crop-tools">
+                <button class="btn ghost compact-btn" id="btnOcrZoomOut" title="缩小预览" aria-label="缩小预览">−</button>
+                <span class="ocr-zoom-label" id="ocrZoomLabel">100%</span>
+                <button class="btn ghost compact-btn" id="btnOcrZoomIn" title="放大预览" aria-label="放大预览">＋</button>
+                <button class="btn ghost compact-btn" id="btnOcrCropClear">取消裁剪 · 整图</button>
+              </div>
+            </div>
+            <div class="ocr-crop-viewport" id="ocrCropViewport">
+              <div class="ocr-crop-stage" id="ocrCropStage">
+                <img id="ocrCropImage" alt="待识别截图预览" draggable="false" />
+                <div class="ocr-crop-box" id="ocrCropBox" hidden><span id="ocrCropBoxLabel"></span></div>
+              </div>
+            </div>
+            <div class="ocr-crop-info" id="ocrCropInfo">尚未框选 · 当前识别整张图片</div>
+          </div>
           <div class="ocr-result" id="ocrResult" hidden>
             <div class="ocr-head">
               <span class="ocr-badge" id="ocrBadge">识别结果</span>
