@@ -108,7 +108,7 @@ public class BinarySearch {
     level: 'reader',
     config: { hasKey: false, apiBase: '', model: '', keyHint: '', keySource: '' },
     explain: { target: 'overall', content: '', status: 'idle', requestId: null, ai: false, cache: new Map(), seq: 0 },
-    trace: { target: 'overall', data: null, index: 0, playing: false, timer: null, speed: 1, status: 'idle', cache: new Map(), hint: '', error: '', reqSeq: 0 },
+    trace: { target: 'overall', data: null, index: 0, playing: false, timer: null, speed: 1, sourceMode: 'auto', status: 'idle', cache: new Map(), hint: '', error: '', reqSeq: 0 },
     selectedModuleId: null,
     activeLine: 0,
     pendingExplainLine: 0,
@@ -141,6 +141,7 @@ public class BinarySearch {
       'explainTarget', 'btnRegenExplain', 'btnExport', 'btnDebug', 'explainMeta',
       'explainContent', 'explainEmpty', 'btnExplainStart',
       'debugEmpty', 'debugContent', 'debugLoading', 'debugLoadingText', 'debugHint', 'btnTrace',
+      'debugSource', 'debugSourceHint', 'dbgOutputTitle',
       'debugError', 'debugErrorText', 'btnDebugErrorRetry',
       'dbgTitle', 'dbgInput', 'dbgLocalBadge', 'dbgPrev', 'dbgPlay', 'dbgPlayIcon', 'dbgNext',
       'dbgProgress', 'dbgProgressText', 'dbgSpeed', 'dbgStepLine', 'dbgStepTitle', 'dbgStepDetail',
@@ -1027,8 +1028,8 @@ public class BinarySearch {
   // -------------------------------------------------------------------------
   // 调试
   // -------------------------------------------------------------------------
-  function traceCacheKey(target, hint) {
-    return `${state.codeHash}|${target}|${hint || ''}`;
+  function traceCacheKey(target, hint, mode) {
+    return `${state.codeHash}|${target}|${mode || 'auto'}|${hint || ''}`;
   }
 
   function setDebugLoading(on, text) {
@@ -1072,10 +1073,16 @@ public class BinarySearch {
     dom.debugContent.hidden = false;
     dom.dbgTitle.textContent = data.title || '调试演示';
     dom.dbgInput.textContent = [data.input ? '输入：' + data.input : '', data.expect ? '预期：' + data.expect : ''].filter(Boolean).join('  ·  ');
-    dom.dbgLocalBadge.hidden = !(data.local || data.real);
-    dom.dbgLocalBadge.textContent = data.real ? '真实运行 · Python' : '本地演示';
-    dom.dbgLocalBadge.classList.toggle('real', !!data.real);
-    dom.debugContent.dataset.source = data.real ? 'python-real' : (data.local ? 'local-demo' : 'ai-demo');
+    const traceSource = data.source || (data.real ? 'python-real' : (data.local ? 'local-demo' : 'ai-demo'));
+    const sourceLabels = {
+      'python-real': '真实运行 · Python', 'js-real': '真实运行 · JavaScript',
+      'local-demo': '本地结构演示 · 未执行', 'ai-demo': 'AI 推演 · 未真实运行',
+    };
+    dom.dbgLocalBadge.hidden = !(data.local || data.real || data.source);
+    dom.dbgLocalBadge.textContent = sourceLabels[traceSource] || '来源未知';
+    dom.dbgLocalBadge.classList.toggle('real', traceSource === 'python-real' || traceSource === 'js-real');
+    dom.debugContent.dataset.source = traceSource;
+    dom.dbgOutputTitle.textContent = data.real ? '真实输出' : '演示输出（非真实运行）';
     const steps = data.steps || [];
     const step = steps[state.trace.index] || steps[0];
     if (!step) return;
@@ -1187,23 +1194,26 @@ public class BinarySearch {
   }
 
   function traceErrorText(res) {
-    let text = (res && res.message) || 'Python 真实运行失败，但没有返回错误说明。';
+    let text = (res && res.message) || '真实运行失败，但没有返回错误说明。';
     const detail = String((res && res.stderr) || '').trim();
     if (detail && !text.includes(detail)) text += '\n\n' + detail;
     return text;
   }
 
-  async function generatePythonTrace(traceState, seq, hint) {
+  async function generateRealTrace(traceState, seq, hint, language) {
     pauseDebug();
     traceState.error = '';
     traceState.data = null;
     const codeHash = state.codeHash;
-    setDebugLoading(true, '正在本地运行 Python 并采集真实轨迹…');
+    const isJs = language === 'javascript';
+    const label = isJs ? 'JavaScript' : 'Python';
+    const apiName = isJs ? 'runJavaScriptTrace' : 'runPythonTrace';
+    setDebugLoading(true, `正在本地运行 ${label} 并采集真实轨迹…`);
     try {
-      if (!window.api || typeof window.api.runPythonTrace !== 'function') {
-        throw new Error('当前桌面环境没有提供本地 Python 轨迹服务。');
+      if (!window.api || typeof window.api[apiName] !== 'function') {
+        throw new Error(`当前桌面环境没有提供本地 ${label} 轨迹服务。`);
       }
-      const res = await window.api.runPythonTrace({ language: 'python', code: state.code, input: hint });
+      const res = await window.api[apiName]({ language, code: state.code, input: hint });
       if (state.trace !== traceState || traceState.reqSeq !== seq || state.codeHash !== codeHash) return;
       setDebugLoading(false);
       if (!res || !res.ok) {
@@ -1211,44 +1221,52 @@ public class BinarySearch {
         traceState.error = traceErrorText(res);
         traceState.index = 0;
         renderDebug();
-        toast('Python 真实轨迹未生成：' + ((res && res.message) || '本地运行失败'), 'err', 5200);
+        toast(label + ' 真实轨迹未生成：' + ((res && res.message) || '本地运行失败'), 'err', 5200);
         return;
       }
       const runtime = res.runtime || {};
       const inputText = hint ? (hint.length > 140 ? hint.slice(0, 139) + '…' : hint) : '（无标准输入）';
       traceState.data = {
-        title: 'Python 真实运行轨迹',
+        title: label + ' 真实运行轨迹',
         real: true,
         local: false,
+        source: isJs ? 'js-real' : 'python-real',
         input: inputText,
         runtime,
         stdout: res.stdout,
         stderr: res.stderr,
         exitCode: res.exitCode,
         traceTruncated: !!res.traceTruncated,
-        summary: `${runtime.label || 'Python'} ${runtime.version || ''} · 退出码 ${res.exitCode} · ${res.durationMs} ms · ${res.steps.length} 个真实事件`,
+        summary: `${runtime.label || label} ${runtime.version || ''} · 退出码 ${res.exitCode} · ${res.durationMs} ms · ${res.steps.length} 个真实事件`,
         steps: res.steps,
       };
       traceState.index = 0;
       renderDebug();
-      toast('Python 真实轨迹已生成：' + res.steps.length + ' 个事件，按空格或 ▶ 回放', 'ok');
+      toast(label + ' 真实轨迹已生成：' + res.steps.length + ' 个事件，按空格或 ▶ 回放', 'ok');
     } catch (err) {
       if (state.trace !== traceState || traceState.reqSeq !== seq || state.codeHash !== codeHash) return;
       setDebugLoading(false);
       traceState.data = null;
-      traceState.error = '无法取得 Python 真实轨迹：' + cleanErr(err) + '\n没有执行成功证据时，不会用模拟步骤代替。';
+      traceState.error = `无法取得 ${label} 真实轨迹：` + cleanErr(err) + '\n没有执行成功证据时，不会用模拟步骤代替。';
       traceState.index = 0;
       renderDebug();
-      toast('无法取得 Python 真实轨迹：' + cleanErr(err), 'err', 5200);
+      toast(`无法取得 ${label} 真实轨迹：` + cleanErr(err), 'err', 5200);
     }
   }
 
-  async function generateTrace(hint) {
+  function localTraceData(analysis, target) {
+    const data = AI.buildLocalTrace(analysis, target);
+    data.source = 'local-demo';
+    data.local = true;
+    return data;
+  }
+
+  async function generateTrace(hint, force) {
     if (!state.analysis) {
       toast('请先解析代码', 'warn');
       return;
     }
-    if (state.trace.status === 'loading') return;
+    if (state.trace.status === 'loading' && !force) return;
     if (state.srcMode !== 'view') showCodeView();
     setTab('debug');
     const target = state.explain.target && state.explain.target !== 'overall' && state.analysis.modules.some((m) => m.id === state.explain.target)
@@ -1259,50 +1277,85 @@ public class BinarySearch {
     traceState.target = target;
     traceState.hint = String(hint || '').trim();
     traceState.error = '';
+    const mode = traceState.sourceMode || 'auto';
+    const supported = state.analysis.language === 'python' || state.analysis.language === 'javascript';
 
-    if (state.analysis.language === 'python') {
-      await generatePythonTrace(traceState, seq, traceState.hint);
+    if (mode === 'real' || (mode === 'auto' && supported)) {
+      if (!supported) {
+        pauseDebug();
+        traceState.data = null;
+        traceState.error = '真实轨迹目前只支持 Python 与 JavaScript；本次没有执行代码。请切换到「本地结构演示」或「AI 推演演示」。';
+        traceState.index = 0;
+        setDebugLoading(false);
+        renderDebug();
+        return;
+      }
+      await generateRealTrace(traceState, seq, traceState.hint, state.analysis.language);
       return;
     }
 
-    const key = traceCacheKey(target, state.trace.hint);
-    if (state.trace.cache.has(key)) {
-      state.trace.data = state.trace.cache.get(key);
-      state.trace.index = 0;
-      renderDebug();
-      return;
-    }
-
-    if (!state.config.hasKey) {
-      state.trace.data = AI.buildLocalTrace(state.analysis, target);
-      state.trace.cache.set(key, state.trace.data);
-      state.trace.index = 0;
+    const key = traceCacheKey(target, traceState.hint, mode);
+    if (mode === 'local' || (mode === 'auto' && !state.config.hasKey)) {
       pauseDebug();
+      traceState.status = 'idle';
+      const cached = traceState.cache.get(key);
+      traceState.data = cached || localTraceData(state.analysis, target);
+      traceState.cache.set(key, traceState.data);
+      traceState.index = 0;
       renderDebug();
-      toast('本地模式：这是逐行结构演示，配置 AI 后可生成带真实数值的调试轨迹', 'info', 4500);
+      if (!cached) toast('本地结构演示：仅展示逐行结构，没有执行代码，变量与输出不是运行结果', 'info', 4800);
+      return;
+    }
+
+    if (mode === 'ai' && !state.config.hasKey) {
+      pauseDebug();
+      traceState.status = 'idle';
+      traceState.data = null;
+      traceState.error = '未配置 AI API Key，无法生成 AI 推演演示；本次没有执行代码。请切换到「本地结构演示」或配置模型。';
+      traceState.index = 0;
+      renderDebug();
+      return;
+    }
+
+    if (traceState.cache.has(key)) {
+      traceState.data = traceState.cache.get(key);
+      traceState.index = 0;
+      renderDebug();
+      return;
+    }
+    if (!state.config.hasKey) {
+      pauseDebug();
+      traceState.data = localTraceData(state.analysis, target);
+      traceState.cache.set(key, traceState.data);
+      traceState.index = 0;
+      renderDebug();
       return;
     }
 
     pauseDebug();
-    setDebugLoading(true, '正在设计执行样例并生成调试轨迹…');
+    setDebugLoading(true, 'AI 正在推演执行步骤（不会运行代码）…');
     setAiStatus('busy', 'AI 调试中…');
     try {
-      const data = await AI.traceCode({ analysis: state.analysis, target, hint: state.trace.hint, code: state.code });
-      state.trace.data = data;
-      state.trace.cache.set(key, data);
-      state.trace.index = 0;
-      state.trace.status = 'idle';
+      const data = await AI.traceCode({ analysis: state.analysis, target, hint: traceState.hint, code: state.code });
+      if (state.trace !== traceState || traceState.reqSeq !== seq || state.codeHash !== hash(state.code)) return;
+      data.source = 'ai-demo';
+      data.local = false;
+      traceState.data = data;
+      traceState.cache.set(key, data);
+      traceState.index = 0;
+      traceState.status = 'idle';
       renderDebug();
-      toast('调试轨迹已生成，按空格或 ▶ 开始播放', 'ok');
+      toast('AI 推演轨迹已生成（非真实运行），按空格或 ▶ 开始播放', 'ok');
     } catch (err) {
-      toast('AI 调试生成失败：' + cleanErr(err), 'err', 5200);
-      state.trace.data = AI.buildLocalTrace(state.analysis, target);
-      state.trace.cache.set(key, state.trace.data);
-      state.trace.index = 0;
-      state.trace.status = 'idle';
+      if (state.trace !== traceState || traceState.reqSeq !== seq || state.codeHash !== hash(state.code)) return;
+      traceState.data = localTraceData(state.analysis, target);
+      traceState.cache.set(key, traceState.data);
+      traceState.index = 0;
+      traceState.status = 'idle';
       renderDebug();
+      toast('AI 推演失败，已改为本地结构演示（没有执行代码）：' + cleanErr(err), 'err', 5200);
     } finally {
-      setDebugLoading(false);
+      if (state.trace === traceState && traceState.reqSeq === seq) setDebugLoading(false);
       setAiStatus(state.config.hasKey ? 'online' : 'offline');
     }
   }
@@ -1341,7 +1394,7 @@ public class BinarySearch {
     state.analysisStale = false;
     state.codeHash = hash(code);
     state.explain = { target: 'overall', content: '', status: 'idle', requestId: null, ai: false, cache: new Map(), seq: 0 };
-    state.trace = { target: 'overall', data: null, index: 0, playing: false, timer: null, speed: state.trace.speed || 1, status: 'idle', cache: new Map(), hint: '', error: '', reqSeq: 0 };
+    state.trace = { target: 'overall', data: null, index: 0, playing: false, timer: null, speed: state.trace.speed || 1, sourceMode: state.trace.sourceMode || 'auto', status: 'idle', cache: new Map(), hint: '', error: '', reqSeq: 0 };
     state.activeLine = 0;
     state.pendingExplainLine = 0;
     const first = analysis.modules.find((m) => m.kind !== 'class') || analysis.modules[0];
@@ -2025,6 +2078,10 @@ public class BinarySearch {
     dom.btnDebug.addEventListener('click', () => generateTrace(''));
     dom.btnTrace.addEventListener('click', () => generateTrace(dom.debugHint.value));
     dom.btnDebugErrorRetry.addEventListener('click', () => generateTrace(dom.debugHint.value));
+    dom.debugSource.addEventListener('change', () => {
+      state.trace.sourceMode = dom.debugSource.value || 'auto';
+      if (state.analysis) generateTrace(state.trace.hint, true);
+    });
 
     dom.dbgPrev.addEventListener('click', () => setDebugIndex(state.trace.index - 1, true));
     dom.dbgNext.addEventListener('click', () => setDebugIndex(state.trace.index + 1, true));
@@ -2156,6 +2213,7 @@ public class BinarySearch {
     if (savedWidth && /%$/.test(savedWidth)) dom.workspace.style.setProperty('--src-w', savedWidth);
 
     dom.dbgSpeed.value = String(state.trace.speed);
+    dom.debugSource.value = state.trace.sourceMode || 'auto';
     await loadConfig();
     setAiStatus(state.config.hasKey ? 'online' : 'offline');
     renderDebug();

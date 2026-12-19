@@ -811,6 +811,14 @@ function pythonTraceScriptPath() {
   return path.join(__dirname, 'scripts', 'py-trace.py');
 }
 
+function javascriptTraceScriptPath() {
+  if (app.isPackaged) {
+    const unpacked = path.join(process.resourcesPath, 'app.asar.unpacked', 'scripts', 'js-trace.js');
+    if (fs.existsSync(unpacked)) return unpacked;
+  }
+  return path.join(__dirname, 'scripts', 'js-trace.js');
+}
+
 async function runPythonTrace(payload) {
   const p = payload && typeof payload === 'object' ? payload : {};
   if (p.language !== 'python') {
@@ -944,6 +952,140 @@ async function runPythonTrace(payload) {
 }
 
 // ---------------------------------------------------------------------------
+// JavaScript real trace (Day 7)
+// Node's inspector pauses the actual child process at executable lines. The
+// helper records those pauses and real debugger variable snapshots; it never
+// asks the AI to invent values. The child runs with Electron-as-Node when the
+// app itself is Electron, so no global Node installation is required.
+// ---------------------------------------------------------------------------
+async function runJavaScriptTrace(payload) {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  if (p.language !== 'javascript') {
+    return { ok: false, code: 'UNSUPPORTED_LANGUAGE', message: 'JavaScript 真实轨迹只接受 JavaScript 代码；本次没有执行代码。', steps: [] };
+  }
+  if (typeof p.code !== 'string' || !p.code.trim()) {
+    return { ok: false, code: 'EMPTY_CODE', message: '编辑器里还没有可追踪的 JavaScript 代码。', steps: [] };
+  }
+  if (p.code.length > RUN_MAX_CODE_CHARS) {
+    return { ok: false, code: 'CODE_TOO_LARGE', message: `代码超过 ${RUN_MAX_CODE_CHARS} 字符上限；本次没有执行，也没有生成调试步骤。`, steps: [] };
+  }
+  const input = p.input == null ? '' : p.input;
+  if (typeof input !== 'string') {
+    return { ok: false, code: 'INVALID_REQUEST', message: '标准输入必须是文本。', steps: [] };
+  }
+  if (input.length > RUN_MAX_INPUT_CHARS) {
+    return { ok: false, code: 'INPUT_TOO_LARGE', message: `标准输入超过 ${RUN_MAX_INPUT_CHARS} 字符上限；本次没有执行，也没有生成调试步骤。`, steps: [] };
+  }
+  const script = javascriptTraceScriptPath();
+  if (!fs.existsSync(script)) {
+    return { ok: false, code: 'TRACE_HELPER_MISSING', message: '找不到本地 JavaScript 轨迹采集器；本次没有执行，也没有生成调试步骤。', steps: [] };
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codelens-jstrace-'));
+  const sourceFile = path.join(dir, 'main.js');
+  const traceFile = path.join(dir, 'trace.json');
+  const inputFile = path.join(dir, 'stdin.txt');
+  fs.writeFileSync(sourceFile, p.code, 'utf8');
+  fs.writeFileSync(inputFile, input, 'utf8');
+  const startedAt = Date.now();
+  return await new Promise((resolve) => {
+    let settled = false;
+    let timedOut = false;
+    let graceTimer = null;
+    let child = null;
+    let timer = null;
+    const stdoutCollector = createRunOutputCollector(RUN_MAX_OUTPUT_BYTES);
+    const stderrCollector = createRunOutputCollector(RUN_MAX_OUTPUT_BYTES);
+    const runtime = { language: 'javascript', label: 'JavaScript', version: process.versions.node };
+    const base = () => ({
+      runtime,
+      durationMs: Date.now() - startedAt,
+      stdout: stdoutCollector.text(),
+      stderr: stderrCollector.text(),
+      stdoutTruncated: stdoutCollector.truncated,
+      stderrTruncated: stderrCollector.truncated,
+    });
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (graceTimer) clearTimeout(graceTimer);
+      cleanupRunDir(dir);
+      resolve(result);
+    };
+    const failed = (code, message, extra) => finish(Object.assign(base(), {
+      ok: false, code, message, steps: [], ...(extra || {}),
+    }));
+    try {
+      child = spawn(process.execPath, [script, sourceFile, traceFile, inputFile], {
+        cwd: dir,
+        env: Object.assign({}, process.env, { ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '', ELECTRON_NO_ATTACH_CONSOLE: '1' }),
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      failed('TRACE_FAILED', '无法启动 JavaScript 真实运行：' + (err && err.message ? err.message : '未知错误'));
+      return;
+    }
+    child.stdout.on('data', (chunk) => stdoutCollector.push(chunk));
+    child.stderr.on('data', (chunk) => stderrCollector.push(chunk));
+    child.on('error', (err) => failed('TRACE_FAILED', '无法启动 JavaScript 真实运行：' + (err && err.message ? err.message : '未知错误')));
+    child.on('close', (exitCode) => {
+      if (timedOut) {
+        failed('TIMEOUT', `真实轨迹运行超过 ${RUN_HARD_TIMEOUT_MS / 1000} 秒，已终止 JavaScript 进程；未生成调试步骤。`);
+        return;
+      }
+      let trace = null;
+      try { trace = JSON.parse(fs.readFileSync(traceFile, 'utf8')); }
+      catch { trace = null; }
+      if (!trace) {
+        failed('TRACE_UNAVAILABLE', `JavaScript 进程结束（退出码 ${exitCode}），但没有返回可读取的轨迹；未生成调试步骤。`);
+        return;
+      }
+      if (exitCode !== 0 || trace.ok !== true) {
+        const err = trace.error || {};
+        const statement = err.type ? `${err.type}: ${err.message}` : `退出码 ${exitCode}`;
+        failed('TRACE_EXECUTION_FAILED', '真实运行失败：' + statement, {
+          exitCode: typeof exitCode === 'number' ? exitCode : -1,
+          stdout: trace.stdout || stdoutCollector.text(),
+          stderr: trace.stderr || stderrCollector.text(),
+          error: { type: err.type || 'RuntimeError', message: err.message || statement, line: err.line || null },
+        });
+        return;
+      }
+      const steps = Array.isArray(trace.steps) ? trace.steps : [];
+      if (!steps.length) {
+        failed('NO_TRACE_EVENTS', 'JavaScript 进程已结束，但没有记录到可展示的语句事件；不生成模拟步骤。', { exitCode: 0 });
+        return;
+      }
+      const valid = steps.every((s) => s && Number.isInteger(s.line) && s.line > 0 && typeof s.title === 'string');
+      if (!valid) {
+        failed('TRACE_INVALID', '轨迹数据格式无效，无法确认步骤来源；不显示可能误导的调试步骤。', { exitCode: 0 });
+        return;
+      }
+      finish(Object.assign(base(), {
+        ok: true,
+        code: 'TRACE_OK',
+        stdout: trace.stdout != null ? trace.stdout : stdoutCollector.text(),
+        stderr: trace.stderr != null ? trace.stderr : stderrCollector.text(),
+        exitCode: typeof exitCode === 'number' ? exitCode : 0,
+        traceTruncated: trace.truncated === true,
+        steps,
+      }));
+    });
+    timer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      terminateRunProcess(child);
+      graceTimer = setTimeout(() => {
+        if (settled) return;
+        try { if (child) child.kill('SIGKILL'); } catch {}
+        failed('TIMEOUT', `真实轨迹运行超过 ${RUN_HARD_TIMEOUT_MS / 1000} 秒，已终止 JavaScript 进程；未生成调试步骤。`);
+      }, RUN_KILL_GRACE_MS);
+    }, RUN_HARD_TIMEOUT_MS);
+  });
+}
+
+// ---------------------------------------------------------------------------
 // IPC
 // ---------------------------------------------------------------------------
 ipcMain.handle('run:info', async () => {
@@ -967,6 +1109,7 @@ ipcMain.handle('run:info', async () => {
 ipcMain.handle('run:execute', async (_evt, payload) => runUserCode(payload));
 ipcMain.handle('run:cancel', async (_evt, requestId) => cancelRunRequest(requestId));
 ipcMain.handle('trace:python', async (_evt, payload) => runPythonTrace(payload));
+ipcMain.handle('trace:javascript', async (_evt, payload) => runJavaScriptTrace(payload));
 
 ipcMain.handle('config:get', () => publicConfig());
 

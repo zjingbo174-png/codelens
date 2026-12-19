@@ -203,6 +203,16 @@
         </section>
 
         <section class="tab-page" id="tab-debug">
+          <div class="debug-source-bar">
+            <label for="debugSource">轨迹来源</label>
+            <select id="debugSource" class="select">
+              <option value="auto">自动（支持时真实运行）</option>
+              <option value="real">真实运行轨迹（Python / JavaScript）</option>
+              <option value="local">本地结构演示（不执行代码）</option>
+              <option value="ai">AI 推演演示（非真实运行）</option>
+            </select>
+            <span class="debug-source-hint" id="debugSourceHint">真实轨迹来自本机实际运行；演示轨迹不是执行结果。</span>
+          </div>
           <div class="loading-block" id="debugLoading" hidden>
             <div class="spinner"></div>
             <div id="debugLoadingText">正在运行代码并采集真实轨迹…</div>
@@ -213,17 +223,17 @@
               <span class="dbg-cursor"></span>
             </div>
             <h2>用一个具体例子，走一遍代码</h2>
-            <p>Python 会在本机真实运行，用实际的行、变量快照和输出驱动调试面板。其他语言目前仍使用讲解演示。</p>
+            <p>Python 或 JavaScript 会在本机真实运行，用实际暂停的行、变量快照和输出驱动面板；其他语言可选择本地演示或 AI 推演。</p>
             <div class="debug-input-row">
-              <input id="debugHint" class="input" placeholder="程序标准输入（Python 可选；例如 5 2 9）" />
-              <button class="btn primary" id="btnTrace">生成调试演示</button>
+              <input id="debugHint" class="input" placeholder="程序标准输入（可选；例如 5 2 9）" />
+              <button class="btn primary" id="btnTrace">生成调试轨迹</button>
             </div>
-            <div class="debug-tip">Python 真实轨迹会执行整份代码；输入按标准输入传给程序，不会作为代码执行</div>
+            <div class="debug-tip">真实轨迹会运行整份代码，最长 8 秒；标准输入只传给程序，不会作为代码执行。本地演示与 AI 推演不会运行代码。</div>
           </div>
           <div class="debug-error" id="debugError" hidden>
             <div class="debug-error-kicker">REAL TRACE · FAILED</div>
             <h2>没有生成调试步骤</h2>
-            <p>本次真实运行没有成功完成。下面是本地 Python 进程返回的错误，不会用模拟步骤替代。</p>
+            <p>本次轨迹没有成功生成。下面是本地运行或生成器返回的错误；不会把演示步骤冒充为真实结果。</p>
             <pre id="debugErrorText"></pre>
             <button class="btn sm" id="btnDebugErrorRetry" type="button">重新运行</button>
           </div>
@@ -267,7 +277,7 @@
                 <div class="vars" id="dbgVars"></div>
               </div>
               <div class="debug-box">
-                <div class="box-title">输出</div>
+                <div class="box-title" id="dbgOutputTitle">输出</div>
                 <pre class="console" id="dbgOutput"></pre>
               </div>
             </div>

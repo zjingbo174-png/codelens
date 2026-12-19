@@ -902,7 +902,11 @@ a:hover { text-decoration: underline; }
 .markdown .md-error { color: var(--red); }
 
 /* ============================== 调试 ============================== */
-.debug-empty { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 7vh 10px 0; }
+.debug-source-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; margin: 0 0 14px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 11px; background: var(--surface); }
+.debug-source-bar label { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.debug-source-bar .select { height: 30px; min-width: 220px; font-size: 11px; }
+.debug-source-hint { flex: 1 1 180px; color: var(--faint); font-size: 10.5px; line-height: 1.5; }
+.debug-empty { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 4vh 10px 0; }
 .debug-illustration {
   position: relative;
   width: 230px;

@@ -23,4 +23,5 @@ contextBridge.exposeInMainWorld('api', {
   runExecute: (payload) => ipcRenderer.invoke('run:execute', payload),
   runCancel: (requestId) => ipcRenderer.invoke('run:cancel', requestId),
   runPythonTrace: (payload) => ipcRenderer.invoke('trace:python', payload),
+  runJavaScriptTrace: (payload) => ipcRenderer.invoke('trace:javascript', payload),
 });
