@@ -34,4 +34,10 @@ contextBridge.exposeInMainWorld('api', {
   librarySnippetUpdate: (payload) => ipcRenderer.invoke('library:snippet:update', payload),
   librarySnippetSetPinned: (payload) => ipcRenderer.invoke('library:snippet:pin', payload),
   librarySnippetDelete: (payload) => ipcRenderer.invoke('library:snippet:delete', payload),
+  projectImport: (payload) => ipcRenderer.invoke('project:import', payload),
+  projectChooseFolder: () => ipcRenderer.invoke('project:choose-folder'),
+  projectChooseFiles: () => ipcRenderer.invoke('project:choose-files'),
+  projectChooseZip: () => ipcRenderer.invoke('project:choose-zip'),
+  projectClose: () => ipcRenderer.invoke('project:close'),
+  projectLimits: () => ipcRenderer.invoke('project:limits'),
 });

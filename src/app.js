@@ -1862,6 +1862,39 @@ public class BinarySearch {
     return { ok: true };
   }
 
+  // D17 · project files share the real editor without inventing an explanation.
+  function getEditorDocument() {
+    return { code: state.code, lang: state.lang, activeTab: state.activeTab };
+  }
+
+  async function loadProjectFile(file) {
+    if (!file || typeof file.code !== 'string') return { ok: false, error: '这个项目文件没有可打开的文本' };
+    if (state.busy) return { ok: false, error: '当前正在解析代码，请稍后再切换文件' };
+    state.runId += 1;
+    if (state.explain.requestId) AI.abort(state.explain.requestId);
+    pauseDebug();
+    state.code = file.code;
+    state.lang = typeof file.lang === 'string' && file.lang ? file.lang : 'auto';
+    dom.codeInput.value = state.code;
+    dom.langSelect.value = state.lang;
+    state.analysis = A.analyze(state.code, state.lang);
+    state.analysisStale = false;
+    state.codeHash = hash(state.code);
+    const first = state.analysis.modules.find((m) => m.kind !== 'class') || state.analysis.modules[0];
+    state.selectedModuleId = first ? first.id : null;
+    state.explain = { target: 'overall', content: '', status: 'idle', requestId: null, ai: false, cache: new Map(), seq: 0 };
+    state.trace = { target: 'overall', data: null, index: 0, playing: false, timer: null, speed: state.trace.speed || 1, sourceMode: state.trace.sourceMode || 'auto', status: 'idle', cache: new Map(), hint: '', error: '', reqSeq: 0 };
+    state.activeLine = 0;
+    state.pendingExplainLine = 0;
+    updateLangPill();
+    updateEditorNow();
+    showCodeView();
+    renderAll();
+    saveDoc();
+    notifyDocumentChanged();
+    return { ok: true };
+  }
+
   // -------------------------------------------------------------------------
   // D15 · save a real editor selection / full text and put a snippet back
   // -------------------------------------------------------------------------
@@ -2475,6 +2508,8 @@ public class BinarySearch {
       renderExplainMeta,
       showCodeView,
       loadHistoryRecord,
+      getEditorDocument,
+      loadProjectFile,
       captureSnippetSource,
       applySnippet,
       AI,

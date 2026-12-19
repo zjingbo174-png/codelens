@@ -6,6 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const { execFile, spawn } = require('child_process');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const http = require('http');
 const Tesseract = require('tesseract.js');
 
@@ -1766,6 +1767,218 @@ async function runLocalTests(payload) {
 }
 
 // ---------------------------------------------------------------------------
+// D17 / D18 · read-only multi-file project import
+// Nothing here writes project files. ZIPs are unpacked in memory only.
+// ---------------------------------------------------------------------------
+const PROJECT_LIMITS = { maxFiles: 200, maxFileBytes: 200000, maxTotalBytes: 2000000, maxZipBytes: 20000000, maxZipEntries: 400 };
+const PROJECT_EXT_LANG = {
+  '.py': 'python', '.pyw': 'python',
+  '.js': 'javascript', '.mjs': 'javascript', '.cjs': 'javascript', '.jsx': 'javascript',
+  '.ts': 'typescript', '.tsx': 'typescript',
+  '.java': 'java', '.c': 'c', '.h': 'c', '.cpp': 'cpp', '.cc': 'cpp', '.cxx': 'cpp', '.hpp': 'cpp', '.hh': 'cpp',
+  '.cs': 'csharp', '.go': 'go', '.rs': 'rust',
+};
+let currentProjectSummary = null;
+function projectLanguage(name) { return PROJECT_EXT_LANG[path.extname(String(name || '')).toLowerCase()] || ''; }
+function projectDecodeText(buffer) {
+  if (buffer.includes(0)) return null;
+  try {
+    let text = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+    return text;
+  } catch { return null; }
+}
+function safeZipEntryName(rawName) {
+  const name = String(rawName || '');
+  if (!name || name.includes('\0') || /^[a-zA-Z]:/.test(name) || name.startsWith('/') || name.startsWith('\\')) return null;
+  const normalized = name.replace(/\\/g, '/');
+  const parts = normalized.split('/').filter((part) => part && part !== '.');
+  if (!parts.length || parts.some((part) => part === '..')) return null;
+  return parts.join('/');
+}
+function readZipProject(zipPath) {
+  let buf;
+  try { buf = fs.readFileSync(zipPath); } catch { return { ok: false, error: '无法读取 ZIP 文件，请确认路径与读取权限' }; }
+  if (!buf.length) return { ok: false, error: 'ZIP 文件是空的' };
+  if (buf.length > PROJECT_LIMITS.maxZipBytes) return { ok: false, error: 'ZIP 文件超过 20 MB 安全上限，未导入' };
+  let eocd = -1;
+  const stop = Math.max(0, buf.length - 65557);
+  for (let i = buf.length - 22; i >= stop; i -= 1) {
+    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) return { ok: false, error: 'ZIP 已损坏或不完整：找不到目录尾部' };
+  if (buf.readUInt16LE(eocd + 4) !== 0 || buf.readUInt16LE(eocd + 6) !== 0) return { ok: false, error: '不支持分卷 ZIP，请重新压缩为单个文件' };
+  const count = buf.readUInt16LE(eocd + 10);
+  if (count === 0xffff) return { ok: false, error: '暂不支持 ZIP64 格式，请使用普通 ZIP' };
+  if (!count) return { ok: false, error: 'ZIP 是空的，没有可导入的文件' };
+  if (count > PROJECT_LIMITS.maxZipEntries) return { ok: false, error: 'ZIP 条目数超过安全上限，未导入' };
+  const cdSize = buf.readUInt32LE(eocd + 12);
+  const cdOffset = buf.readUInt32LE(eocd + 16);
+  if (cdOffset + cdSize > buf.length) return { ok: false, error: 'ZIP 已损坏或不完整：目录越出文件范围' };
+  const entries = [];
+  let cursor = cdOffset;
+  for (let n = 0; n < count; n += 1) {
+    if (cursor + 46 > buf.length || buf.readUInt32LE(cursor) !== 0x02014b50) return { ok: false, error: 'ZIP 已损坏：中央目录无效' };
+    const flags = buf.readUInt16LE(cursor + 8);
+    const method = buf.readUInt16LE(cursor + 10);
+    const compSize = buf.readUInt32LE(cursor + 20);
+    const uncompSize = buf.readUInt32LE(cursor + 24);
+    const nameLen = buf.readUInt16LE(cursor + 28);
+    const extraLen = buf.readUInt16LE(cursor + 30);
+    const commentLen = buf.readUInt16LE(cursor + 32);
+    const localOffset = buf.readUInt32LE(cursor + 42);
+    if (cursor + 46 + nameLen + extraLen + commentLen > buf.length) return { ok: false, error: 'ZIP 已损坏：文件名越界' };
+    const rawName = buf.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8');
+    const safeName = safeZipEntryName(rawName);
+    if (!safeName || rawName.includes('..') || rawName.includes('\\')) return { ok: false, error: '已拒绝导入：ZIP 含越出项目根目录或可疑路径 ' + rawName.slice(0, 100) };
+    entries.push({ rawName, name: safeName, isDir: /\/$/.test(rawName), flags, method, compSize, uncompSize, localOffset });
+    cursor += 46 + nameLen + extraLen + commentLen;
+  }
+  if (entries.length !== count) return { ok: false, error: 'ZIP 已损坏：条目数量不一致' };
+  const files = [], skipped = [];
+  let totalBytes = 0;
+  for (const entry of entries) {
+    if (entry.isDir) continue;
+    if (entry.flags & 1) { skipped.push({ name: entry.name, reason: '加密条目，未导入' }); continue; }
+    if (entry.method !== 0 && entry.method !== 8) { skipped.push({ name: entry.name, reason: '不支持的压缩方式' }); continue; }
+    if (entry.uncompSize > PROJECT_LIMITS.maxFileBytes) { skipped.push({ name: entry.name, reason: '单个文件超过安全大小上限' }); continue; }
+    if (entry.compSize > buf.length) return { ok: false, error: '已拒绝导入：ZIP 条目的压缩大小异常' };
+    const at = entry.localOffset;
+    if (at + 30 > buf.length || buf.readUInt32LE(at) !== 0x04034b50) return { ok: false, error: 'ZIP 已损坏：本地文件头无效' };
+    const localNameLen = buf.readUInt16LE(at + 26);
+    const localExtraLen = buf.readUInt16LE(at + 28);
+    const dataStart = at + 30 + localNameLen + localExtraLen;
+    if (dataStart + entry.compSize > buf.length) return { ok: false, error: 'ZIP 已损坏：文件数据越界' };
+    const compressed = buf.subarray(dataStart, dataStart + entry.compSize);
+    let data;
+    try {
+      if (entry.method === 0) {
+        if (entry.compSize !== entry.uncompSize) return { ok: false, error: 'ZIP 已损坏：未压缩条目的大小不一致' };
+        data = Buffer.from(compressed);
+      } else {
+        data = zlib.inflateRawSync(compressed, { maxOutputLength: PROJECT_LIMITS.maxFileBytes + 1 });
+      }
+    } catch (err) {
+      const tooLarge = err && (err.code === 'ERR_BUFFER_TOO_LARGE' || /larger than|buffer|output/i.test(String(err.message || '')));
+      return { ok: false, error: tooLarge ? '已拒绝导入：ZIP 条目解压后超过安全上限（疑似压缩炸弹）' : 'ZIP 已损坏：无法解压条目' };
+    }
+    if (data.length > PROJECT_LIMITS.maxFileBytes) return { ok: false, error: '已拒绝导入：ZIP 条目解压后超过安全上限（疑似压缩炸弹）' };
+    if (data.length !== entry.uncompSize) return { ok: false, error: 'ZIP 已损坏：解压长度与目录不一致' };
+    totalBytes += data.length;
+    if (totalBytes > PROJECT_LIMITS.maxTotalBytes) return { ok: false, error: '项目总内容超过 ' + PROJECT_LIMITS.maxTotalBytes + ' 字符的安全上限，未导入' };
+    if (!projectLanguage(entry.name)) { skipped.push({ name: entry.name, reason: '不支持的文件类型' }); continue; }
+    const code = projectDecodeText(data);
+    if (code === null) { skipped.push({ name: entry.name, reason: '二进制或非 UTF-8 文本' }); continue; }
+    if (files.length >= PROJECT_LIMITS.maxFiles) return { ok: false, error: '项目文件数超过 ' + PROJECT_LIMITS.maxFiles + ' 个的安全上限，未导入' };
+    files.push({ path: entry.name, name: path.posix.basename(entry.name), lang: projectLanguage(entry.name), size: data.length, code });
+  }
+  if (!files.length) return { ok: false, error: 'ZIP 中没有可导入的支持文本文件' };
+  return { ok: true, files: files.sort((a, b) => a.path.localeCompare(b.path)), skipped };
+}
+function readFileProject(filePaths) {
+  const files = [], skipped = [];
+  let totalBytes = 0;
+  for (const raw of filePaths) {
+    if (typeof raw !== 'string' || !raw) continue;
+    const abs = path.resolve(raw);
+    let stat;
+    try { stat = fs.statSync(abs); } catch { skipped.push({ name: path.basename(abs), reason: '文件不可读取' }); continue; }
+    if (!stat.isFile()) { skipped.push({ name: path.basename(abs), reason: '不是普通文件' }); continue; }
+    if (!projectLanguage(abs)) { skipped.push({ name: path.basename(abs), reason: '不支持的文件类型' }); continue; }
+    if (stat.size > PROJECT_LIMITS.maxFileBytes) { skipped.push({ name: path.basename(abs), reason: '单个文件超过安全大小上限' }); continue; }
+    totalBytes += stat.size;
+    if (totalBytes > PROJECT_LIMITS.maxTotalBytes) return { ok: false, error: '项目总内容超过 ' + PROJECT_LIMITS.maxTotalBytes + ' 字符的安全上限，未导入' };
+    let buf;
+    try { buf = fs.readFileSync(abs); } catch { skipped.push({ name: path.basename(abs), reason: '文件不可读取' }); continue; }
+    const code = projectDecodeText(buf);
+    if (code === null) { skipped.push({ name: path.basename(abs), reason: '二进制或非 UTF-8 文本' }); continue; }
+    if (files.length >= PROJECT_LIMITS.maxFiles) return { ok: false, error: '项目文件数超过 ' + PROJECT_LIMITS.maxFiles + ' 个的安全上限，未导入' };
+    files.push({ path: path.basename(abs), name: path.basename(abs), lang: projectLanguage(abs), size: buf.length, code });
+  }
+  if (!files.length) return { ok: false, error: '没有可导入的支持文本文件' };
+  return { ok: true, files, skipped };
+}
+function readFolderProject(rootPath) {
+  let root;
+  try { root = fs.realpathSync(path.resolve(rootPath)); } catch { return { ok: false, error: '无法打开文件夹，请确认路径与读取权限' }; }
+  if (!fs.statSync(root).isDirectory()) return { ok: false, error: '所选路径不是文件夹' };
+  const files = [], skipped = [], queue = [''];
+  let scanned = 0;
+  while (queue.length) {
+    const relDir = queue.shift();
+    const absDir = relDir ? path.join(root, relDir) : root;
+    let entries;
+    try { entries = fs.readdirSync(absDir, { withFileTypes: true }); } catch { continue; }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const rel = relDir ? relDir + '/' + entry.name : entry.name;
+      const abs = path.join(absDir, entry.name);
+      if (entry.isSymbolicLink()) { skipped.push({ name: rel, reason: '符号链接未跟随' }); continue; }
+      if (entry.isDirectory()) {
+        if (entry.name === '.git' || entry.name === 'node_modules' || entry.name === 'dist' || entry.name === 'build') { skipped.push({ name: rel + '/', reason: '构建或依赖目录未导入' }); continue; }
+        if (rel.split('/').length > 20) { skipped.push({ name: rel + '/', reason: '目录层级过深' }); continue; }
+        queue.push(rel); continue;
+      }
+      if (!entry.isFile()) continue;
+      scanned += 1;
+      if (scanned > PROJECT_LIMITS.maxFiles * 10) return { ok: false, error: '文件夹内文件过多，超过扫描安全上限' };
+      let real;
+      try { real = fs.realpathSync(abs); } catch { skipped.push({ name: rel, reason: '无法解析文件路径' }); continue; }
+      if (real !== root && !real.startsWith(root + path.sep)) { skipped.push({ name: rel, reason: '越出项目根目录的路径' }); continue; }
+      if (!projectLanguage(rel)) { skipped.push({ name: rel, reason: '不支持的文件类型' }); continue; }
+      let stat;
+      try { stat = fs.statSync(real); } catch { skipped.push({ name: rel, reason: '文件不可读取' }); continue; }
+      if (stat.size > PROJECT_LIMITS.maxFileBytes) { skipped.push({ name: rel, reason: '单个文件超过安全大小上限' }); continue; }
+      const total = files.reduce((sum, file) => sum + file.size, 0) + stat.size;
+      if (total > PROJECT_LIMITS.maxTotalBytes) return { ok: false, error: '项目总内容超过 ' + PROJECT_LIMITS.maxTotalBytes + ' 字符的安全上限，未导入' };
+      let buf;
+      try { buf = fs.readFileSync(real); } catch { skipped.push({ name: rel, reason: '文件不可读取' }); continue; }
+      const code = projectDecodeText(buf);
+      if (code === null) { skipped.push({ name: rel, reason: '二进制或非 UTF-8 文本' }); continue; }
+      if (files.length >= PROJECT_LIMITS.maxFiles) return { ok: false, error: '项目文件数超过 ' + PROJECT_LIMITS.maxFiles + ' 个的安全上限，未导入' };
+      files.push({ path: rel, name: entry.name, lang: projectLanguage(rel), size: buf.length, code });
+    }
+  }
+  if (!files.length) return { ok: false, error: '文件夹中没有可导入的支持文本文件' };
+  files.sort((a, b) => a.path.localeCompare(b.path));
+  return { ok: true, files, skipped };
+}
+function projectLoad(kind, input) {
+  let result, name;
+  const folder = kind === 'folder' || (kind === 'files' && typeof input === 'string' && !Array.isArray(input));
+  const filePaths = Array.isArray(input) ? input : (typeof input === 'string' ? [input] : []);
+  if (kind === 'folder' || (kind === 'files' && folder)) {
+    name = path.basename(path.resolve(String(filePaths[0] || '')));
+    result = readFolderProject(String(filePaths[0] || ''));
+  } else if (kind === 'zip') {
+    name = path.basename(String(filePaths[0] || ''));
+    result = readZipProject(String(filePaths[0] || ''));
+  } else {
+    name = filePaths.length > 1 ? filePaths.length + ' 个文件' : path.basename(String(filePaths[0] || ''));
+    result = readFileProject(filePaths);
+  }
+  if (!result.ok) return { ok: false, error: result.error };
+  currentProjectSummary = { id: crypto.randomBytes(6).toString('hex'), kind, name, files: result.files.length, skipped: result.skipped.length };
+  return {
+    ok: true,
+    project: { id: currentProjectSummary.id, kind, name, files: result.files, skipped: result.skipped, limits: { ...PROJECT_LIMITS }, skippedTotal: result.skipped.length },
+  };
+}
+async function projectChoose(kind) {
+  const options = kind === 'folder'
+    ? { properties: ['openDirectory'], title: '选择代码项目文件夹' }
+    : kind === 'zip'
+      ? { properties: ['openFile'], title: '选择 ZIP 项目', filters: [{ name: 'ZIP', extensions: ['zip'] }] }
+      : { properties: ['openFile', 'multiSelections'], title: '选择一个或多个代码文件' };
+  const picked = mainWindow ? await dialog.showOpenDialog(mainWindow, options) : await dialog.showOpenDialog(options);
+  if (picked.canceled || !picked.filePaths || !picked.filePaths.length) return { ok: false, canceled: true, error: '已取消选择' };
+  const result = kind === 'folder' ? projectLoad('folder', picked.filePaths[0]) : kind === 'zip' ? projectLoad('zip', picked.filePaths[0]) : projectLoad('files', picked.filePaths);
+  if (result.ok) result.project.path = picked.filePaths[0];
+  return result;
+}
+function projectCloseCurrent() { currentProjectSummary = null; return { ok: true }; }
+
+// ---------------------------------------------------------------------------
 // IPC
 // ---------------------------------------------------------------------------
 ipcMain.handle('run:info', async () => {
@@ -1800,6 +2013,15 @@ ipcMain.handle('library:history:delete', (_evt, payload) => libraryHistoryDelete
   ipcMain.handle('library:snippet:update', (_evt, payload) => librarySnippetUpdate(payload));
   ipcMain.handle('library:snippet:pin', (_evt, payload) => librarySnippetSetPinned(payload));
   ipcMain.handle('library:snippet:delete', (_evt, payload) => librarySnippetDelete(payload));
+ipcMain.handle('project:import', (_evt, payload) => {
+  if (!payload || typeof payload !== 'object') return { ok: false, error: '缺少项目来源' };
+  return projectLoad(payload.kind, payload.kind === 'zip' ? payload.path : payload.kind === 'folder' ? payload.path : payload.paths);
+});
+ipcMain.handle('project:choose-folder', () => projectChoose('folder'));
+ipcMain.handle('project:choose-files', () => projectChoose('files'));
+ipcMain.handle('project:choose-zip', () => projectChoose('zip'));
+ipcMain.handle('project:close', () => projectCloseCurrent());
+ipcMain.handle('project:limits', () => ({ ...PROJECT_LIMITS }));
 
 ipcMain.handle('config:get', () => publicConfig());
 
