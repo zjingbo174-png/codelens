@@ -44,12 +44,12 @@ async function closeState(state) { if (!state) return; try { if (state.cdp) awai
       const json = (v) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(v)); };
       if (mode === 'error500') { res.writeHead(500); res.end('no'); return; }
       if (mode === 'invalid') { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{oops'); return; }
-      if (mode === 'slow') { setTimeout(() => json({ tag_name: 'v2.0.1', body: 'slow' }), 1200); return; }
+      if (mode === 'slow') { setTimeout(() => json({ tag_name: 'v2.0.2', body: 'slow' }), 1200); return; }
       if (mode === 'uptodate') { json({ tag_name: 'v1.1.0', body: 'same', assets: [] }); return; }
       const assetUrl = `http://127.0.0.1:${server.address().port}/asset.exe`;
       json({
-        tag_name: 'v2.0.1', body: mode === 'untrusted' ? 'D30 notes: <img src=x onerror="window.__updatePwned=1"> fixed things' : '修复了若干边界问题，并改进了稳定性。', assets: [{
-          name: 'codelens-2.0.1.exe', size: good.length,
+        tag_name: 'v2.0.2', body: mode === 'untrusted' ? 'D30 notes: <img src=x onerror="window.__updatePwned=1"> fixed things' : '修复了若干边界问题，并改进了稳定性。', assets: [{
+          name: 'codelens-2.0.2.exe', size: good.length,
           browser_download_url: mode === 'untrusted' ? 'https://untrusted.example.invalid/asset.exe' : assetUrl,
           digest: 'sha256:' + goodHash,
         }],

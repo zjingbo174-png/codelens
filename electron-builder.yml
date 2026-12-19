@@ -1,0 +1,42 @@
+appId: com.codelens.app
+productName: CodeLens
+copyright: Copyright (c) 2026 zjingbo174-png
+asar: false
+directories:
+  output: release-installer
+files:
+  - package.json
+  - main.js
+  - preload.js
+  - src/**/*
+  - scripts/js-runner.js
+  - scripts/js-trace-runner.js
+  - scripts/js-trace.js
+  - scripts/py-runner.py
+  - scripts/py-trace.py
+  - scripts/py-test-runner.py
+  - scripts/ocr.ps1
+  - scripts/clipboard-image.ps1
+  - scripts/create-shortcut.ps1
+  - assets/**/*
+  - ocr-lang/**/*
+  - node_modules/**/*
+win:
+  icon: assets/icon.ico
+  signAndEditExecutable: false
+  target:
+    - target: nsis
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: CodeLens
+  uninstallDisplayName: CodeLens
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false
+  artifactName: CodeLens-Setup-${version}.exe

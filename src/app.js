@@ -2830,8 +2830,8 @@ public class BinarySearch {
     else if (u.status === 'uptodate') { summary = `当前已是最新版本 v${u.version || current}。`; status = '没有可用更新；未下载或执行任何内容。'; }
     else if (u.status === 'available') { summary = `发现新版本 v${u.version}（当前 ${current}）。`; status = '更新尚未下载；点击「下载更新」只保存并校验安装包，不会执行。'; }
     else if (u.status === 'downloading') { summary = `正在下载并校验 v${u.version}…`; status = '下载在后台进行，编辑器仍可继续使用；校验通过前不会进入可安装状态。'; }
-    else if (u.status === 'ready') { summary = `v${u.version} 已下载并通过 SHA-256 校验，尚未安装。`; status = '需要你点击「确认安装更新…」并在下一步再次确认；应用不会自动关闭。'; }
-    else if (u.status === 'installing') { summary = `v${u.version} 已交由安装程序处理。`; status = '应用不会自动重启。请保存工作后手动关闭并重新打开；你的编辑未被清除。'; }
+    else if (u.status === 'ready') { summary = `v${u.version} 已下载并通过 SHA-256 校验，尚未安装。`; status = '需要你点击「确认安装更新…」并在下一步再次确认；在你确认前，应用不会关闭或安装任何内容。'; }
+    else if (u.status === 'installing') { summary = `v${u.version} 已交由安装程序处理。`; status = '安装程序将关闭当前窗口、静默安装并重新启动新版本。请先确保编辑内容已保存或导出；本地偏好、历史与片段不会被卸载删除。'; }
     else if (u.status === 'error') { summary = '更新未完成，当前版本仍可正常使用。'; status = u.error || '更新失败，请稍后重试。'; }
     dom.updateSummary.textContent = summary;
     dom.updateStatus.textContent = status;
@@ -2858,7 +2858,7 @@ public class BinarySearch {
     if (updateView.status !== 'ready') return;
     dom.updateConfirm.hidden = false;
     dom.updateStatus.className = 'field-hint diag-status';
-    dom.updateStatus.textContent = '请再次确认：只在准备好保存工作后安装，应用不会静默重启。';
+    dom.updateStatus.textContent = '请再次确认：点击后将立即关闭当前窗口、安装已校验的更新并重新启动新版本。';
   }
   async function confirmInstallUpdate() {
     dom.btnUpdateConfirm.disabled = true;
@@ -2869,8 +2869,10 @@ public class BinarySearch {
       if (!result || !result.ok) {
         dom.updateStatus.className = 'field-hint diag-status error';
         dom.updateStatus.textContent = (result && result.error) || '无法安装更新，当前编辑未受影响。';
+      } else if (result.simulated) {
+        dom.updateStatus.textContent = '模拟安装已确认；测试模式不会自动重启，真实安装会由安装程序关闭旧窗口并重启新版本。';
       } else {
-        dom.updateStatus.textContent = '已确认并启动安装程序；应用不会自动重启，请先保存工作再手动关闭并重新打开。';
+        dom.updateStatus.textContent = '已确认并启动安装程序；它将关闭当前窗口、安装并重新启动新版本。';
       }
       return result;
     } catch {

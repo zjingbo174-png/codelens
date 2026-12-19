@@ -33,12 +33,13 @@ async function close() {
 (async () => {
   h.assert(fs.existsSync(executable), 'packaged CodeLens.exe is missing: ' + executable);
   const manifest = JSON.parse(fs.readFileSync(packagedManifest, 'utf8'));
-  h.assert(manifest.version === '2.0.0', 'packaged manifest version should be 2.0.0: ' + manifest.version);
+  const expectedVersion = require('../package.json').version;
+  h.assert(manifest.version === expectedVersion, 'packaged manifest version should be ' + expectedVersion + ': ' + manifest.version);
   const resources = path.join(packageDir, 'resources', 'app');
   for (const rel of ['src/app.js', 'src/v2.js', 'src/v2-project.js', 'scripts/py-trace.py', 'scripts/js-trace.js', 'scripts/py-test-runner.py', 'ocr-lang/eng.traineddata.gz', 'ocr-lang/chi_sim.traineddata.gz']) {
     h.assert(fs.existsSync(path.join(resources, rel)), 'packaged resource missing: ' + rel);
   }
-  console.log('[ok] candidate folder has CodeLens.exe, v2.0.0 manifest and required local JS/Python/OCR assets');
+  console.log(`[ok] candidate folder has CodeLens.exe, v${expectedVersion} manifest and required local JS/Python/OCR assets`);
 
   const port = await h.freePort();
   const env = { ...process.env, CODELENS_DISABLE_AI: '1' };

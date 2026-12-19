@@ -2735,12 +2735,19 @@ ipcMain.handle('updates:check', async () => {
       return { ...updateState };
     }
     const rawAssets = Array.isArray(data.assets) ? data.assets : (data.file ? [data.file] : []);
-    const asset = rawAssets.find((a) => a && typeof a === 'object' && (a.name || a.browser_download_url || a.url)) || {};
+    // A release also contains ZIPs, blockmaps and checksum files. Only an NSIS
+    // installer is allowed to become an in-app update, never an arbitrary first asset.
+    const installers = rawAssets.filter((a) => a && typeof a === 'object'
+      && /^[\w.-]+\.exe$/i.test(String(a.name || '')) && !/unins|portable/i.test(String(a.name || '')));
+    const wantedName = `CodeLens-Setup-${version}.exe`.toLowerCase();
+    const asset = installers.find((a) => String(a.name || '').toLowerCase() === wantedName)
+      || installers.find((a) => /setup/i.test(String(a.name || ''))) || installers[0] || null;
+    if (!asset) throw new Error('该更新版本没有提供可用的 Windows 安装包，已停止更新；当前版本仍可使用。');
     const rawUrl = asset.browser_download_url || asset.url || data.downloadUrl || '';
     const digest = String(asset.sha256 || asset.digest || '').replace(/^sha256:/i, '').trim().toLowerCase();
     updateState = {
       status: 'available', version, notes: String(data.notes || data.body || '').slice(0, 1200), error: '', filePath: '', manualRestart: false, confirmed: false,
-      assetUrl: rawUrl, assetName: String(asset.name || `codelens-${version}.exe`).replace(/[^\w.\-]/g, '_').slice(0, 120), assetSha256: /^[a-f0-9]{64}$/.test(digest) ? digest : '', assetSize: Number.isFinite(Number(asset.size)) ? Number(asset.size) : 0,
+      assetUrl: rawUrl, assetName: String(asset.name || `CodeLens-Setup-${version}.exe`).replace(/[^\w.\-]/g, '_').slice(0, 120), assetSha256: /^[a-f0-9]{64}$/.test(digest) ? digest : '', assetSize: Number.isFinite(Number(asset.size)) ? Number(asset.size) : 0,
     };
     return { ...updateState };
   } catch (err) {
@@ -2789,10 +2796,19 @@ ipcMain.handle('updates:install', async (_evt, payload) => {
     return { ok: true, simulated: true, restarting: false, manualRestart: true, state: { ...updateState } };
   }
   try {
-    const openError = await shell.openPath(updateState.filePath);
-    if (openError) throw new Error(openError);
-    updateState = { ...updateState, status: 'installing', confirmed: true, manualRestart: true };
-    return { ok: true, restarting: false, manualRestart: true, state: { ...updateState } };
+    // The user already pressed the explicit install button and confirmed a
+    // second time. Hand the verified NSIS installer to Windows in silent
+    // update mode; NSIS closes the owning old instance, updates its install
+    // directory and relaunches the new version. We never write to the install
+    // directory from the app process itself.
+    const installer = spawn(updateState.filePath, ['/S'], { detached: true, stdio: 'ignore', windowsHide: true });
+    await new Promise((resolve, reject) => {
+      installer.once('spawn', resolve);
+      installer.once('error', reject);
+    });
+    installer.unref();
+    updateState = { ...updateState, status: 'installing', confirmed: true, manualRestart: false };
+    return { ok: true, silent: true, restarting: true, state: { ...updateState } };
   } catch {
     updateState = { ...updateState, error: '无法启动已下载的安装包，请检查系统权限；当前编辑仍保留。' };
     return { ok: false, error: updateState.error, state: { ...updateState } };

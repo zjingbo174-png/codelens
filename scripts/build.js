@@ -40,6 +40,7 @@ function findElectronZipDir() {
     electronZipDir: electronZipDir || undefined,
     ignore: [
       /^\/release($|\/)/,
+      /^\/release-installer($|\/)/,
       /^\/dist($|\/)/,
       /^\/docs($|\/)/,
       /^\/\.git($|\/)/,
