@@ -4,7 +4,7 @@
 
 把代码粘贴进来：CodeLens 会拆出函数、参数和变量，分层讲解，也能在本机真实运行、逐步追踪和检查边界情况。所有结论都尽量告诉你「依据是什么、由谁得出、哪部分是模型推测」。
 
-当前打包版本：**v2.0.0 候选构建**（Windows x64 便携版），已以 GitHub 预发布 `v2.0.0-rc.1` 公开。它不是正式稳定版，也不是安装器；生产升级尚未验证，详见文末「发布状态」。
+当前打包版本：**v2.0.1 正式发布版**（Windows x64）。提供带安装向导的安装器与免安装便携 ZIP，详见文末「发布状态」。安装器尚未做商业代码签名，首次下载可能触发 SmartScreen 提示。
 
 ## v2.0 能做什么
 
@@ -42,7 +42,7 @@
 
 - **会话用量与参考费用**（D28）：只统计主进程真实服务返回的 token，不把缺失用量当 0；输入/输出单价可配置并持久化，实时重算参考费用，清零规则清晰，界面说明以服务商账单为准。
 - **诊断与脱敏日志**（D29）：显示版本、运行时状态和近期错误；本地日志体积上限与有限轮转；打开日志目录、导出脱敏诊断包；API Key、授权头、敏感输入等被移除或打码，不记录代码和提示词正文。
-- **显式检查与可控更新**（D30）：不自动轮询/下载/安装/重启；点击才检查受信任的 HTTPS 发布源，展示最新/发现版本/失败/超时/坏元数据；下载按 SHA-256 校验并清理坏包，不阻塞编辑；安装两次明确确认、不静默重启，有未保存代码时拦截且保留内容；发布说明按字面渲染。
+- **显式检查与可控更新**（D30、D34）：不自动轮询/下载/安装/重启；点击才检查受信任的 HTTPS 发布源，展示最新/发现版本/失败/超时/坏元数据；只选择正式安装器，不把 ZIP/清单当安装包；下载按 SHA-256 校验并清理坏包，不阻塞编辑；安装两次明确确认，有未保存代码时拦截且保留内容；确认后由 Windows 安装器静默覆盖升级。真实 `v2.0.1` 验收中安装后没有自动重开 GUI，需要手动再次打开应用；数据和版本保留已验证，详见 `docs/v2-day34-real-upgrade.md`。
 - **可访问性与显示**（D31）：全界面高对比度、减少动效（包括程序化平滑滚动即时化）、110%/120% 界面字号；键盘操作标签导航、步骤问答、真实运行、设置对话框焦点循环与关闭；三项偏好真实重启保留。
 
 ## 快速开始
@@ -63,14 +63,15 @@ npm start
 ### 打包 Windows 应用
 
 ```powershell
-npm run pack
+npm run pack             # 免安装目录 release/CodeLens-win32-x64/CodeLens.exe
+npm run dist:installer   # Windows 安装器 release-installer/CodeLens-Setup-<version>.exe
 ```
 
-产出在 `release/CodeLens-win32-x64/CodeLens.exe`（目录不提交 Git）。v2.0 是用 `@electron/packager` 产出的免安装目录版，可整体压缩 ZIP；未做商业代码签名。
+打包依赖 `@electron/packager` 与 `electron-builder`；构建产物不提交 Git。installer 采用 NSIS、当前用户安装、可选择安装目录并创建开始菜单/桌面快捷方式；卸载默认保留用户本地数据。未配置代码签名证书，因此只产出未签名安装器，不能把它描述为已签名或已通过商业信任链验证。
 
 ## 验证
 
-测试脚本位于 `scripts/test-v2-day*.js`，使用独立临时用户目录和本地可控假服务/真实本机运行时，不访问真实模型服务。D1–D31 均有对应脚本，D32 发布候选矩阵记录于 `docs/v2-day32-regression.log`，各天证据与边界见 `docs/v2-day*-acceptance.md` 与截图。
+测试脚本位于 `scripts/test-v2-day*.js`，使用独立临时用户目录和本地可控假服务/真实本机运行时，不访问真实模型服务。D1–D32 均有对应脚本，D32 发布候选矩阵记录于 `docs/v2-day32-regression.log`；D34 的真实在线升级证据见 `docs/v2-day34-real-upgrade.md`，各天证据与边界见 `docs/v2-day*-acceptance.md` 与截图。
 
 ```powershell
 node scripts/test-v2-day31.js
@@ -85,8 +86,8 @@ node scripts/test-v2-day31.js
 
 ## 发布状态
 
-- 已完成 D1–D32 的候选开发、回归、打包与归档验证；D33 在获得明确发布授权后，已将 Windows x64 便携 ZIP 作为 **GitHub Pre-release** `v2.0.0-rc.1` 公开：[下载候选版](https://github.com/zjingbo174-png/codelens/releases/tag/v2.0.0-rc.1)。预发布不会成为 `/releases/latest` 的正式最新版本，历史 v1.1.0 稳定入口仍保留。
-- 发布资产是免安装 ZIP 与 SHA-256 边车，不含签名安装器。**正式稳定发布与真实旧版在线升级仍未完成**：需要用更新源验证更高稳定版本、安装器和数据保留。D30 的受控假源测试、本次 ZIP 下载校验都不能替代它。发布审计与剩余边界见 `docs/v2-day33-release.md`，历史阻塞条件见 `docs/v2-day33-release-blocked.md`。
+- **正式稳定版：[CodeLens v2.0.1](https://github.com/zjingbo174-png/codelens/releases/tag/v2.0.1)**。推荐下载 [CodeLens-Setup-2.0.1.exe](https://github.com/zjingbo174-png/codelens/releases/download/v2.0.1/CodeLens-Setup-2.0.1.exe)；也可下载 [免安装 ZIP](https://github.com/zjingbo174-png/codelens/releases/download/v2.0.1/CodeLens-v2.0.1-win32-x64.zip)。两个资产各有 `.sha256` 校验文件。历史 `v2.0.0-rc.1` 保留为预发布，并已补上同版本的免安装候选安装器；稳定频道指向 `v2.0.1`。
+- 应用内「检查更新」只选择更高版本的正式安装器，校验 SHA-256 后由用户两次明确确认，再调用经核实的 NSIS 安装器静默覆盖升级；它不会用 ZIP 或清单冒充安装器。真实在线升级已验证到 Windows `v2.0.1`，但安装后没有自动重开 GUI，需要手动打开应用；升级后编辑器偏好、讲解偏好、费用单价、模型预设、片段和历史均保留。完整证据与限制（未签名安装器、自动重开未通过、未验证跨大版本或降级、不承诺跳过 SmartScreen 提示）见 `docs/v2-day34-real-upgrade.md` 与 `docs/v2.0.1-release-notes.md`。
 
 ## License
 

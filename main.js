@@ -2711,7 +2711,15 @@ function compareSemver(a, b) {
 }
 async function fetchUpdateWithTimeout(url, timeout) {
   const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), timeout);
-  try { return await net.fetch(url, { signal: controller.signal, headers: { 'Accept': 'application/json, application/octet-stream', 'Cache-Control': 'no-cache' } }); }
+  try {
+    const headers = { 'Accept': 'application/json, application/octet-stream', 'Cache-Control': 'no-cache' };
+    // Public unauthenticated GitHub API quota is shared per NAT/proxy address.
+    // Power users may opt into authenticated reads with GITHUB_TOKEN. Only the
+    // fixed official feed receives it; test feeds, asset downloads and diagnostics never do.
+    const token = String(process.env.GITHUB_TOKEN || '').trim();
+    if (token && url === OFFICIAL_UPDATE_FEED && /^[A-Za-z0-9_]+$/.test(token)) headers.Authorization = `Bearer ${token}`;
+    return await net.fetch(url, { signal: controller.signal, headers });
+  }
   finally { clearTimeout(timer); }
 }
 ipcMain.handle('updates:state', () => ({ ...updateState }));
