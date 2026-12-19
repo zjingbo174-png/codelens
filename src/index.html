@@ -487,6 +487,18 @@
       <button class="icon-btn" id="btnSettingsClose">✕</button>
     </div>
     <div class="modal-body">
+      <div class="preset-box" id="presetBox">
+        <div class="preset-head"><strong>服务预设</strong><span id="presetState">可保存多套接口地址、模型与密钥，切换只影响后续请求。</span></div>
+        <div class="preset-row">
+          <select id="presetSelect" class="input" aria-label="服务预设"></select>
+          <button class="btn ghost sm" id="btnPresetActivate" type="button">切换到此预设</button>
+        </div>
+        <div class="preset-row">
+          <input id="presetName" class="input" type="text" maxlength="40" placeholder="新预设名称，例如：DeepSeek / 本地模型" autocomplete="off" />
+          <button class="btn ghost sm" id="btnPresetSave" type="button">保存当前表单为新预设</button>
+        </div>
+        <span class="field-hint" id="presetHint">切换会立即启用所选预设；失败不会改动当前可用配置。</span>
+      </div>
       <div class="field">
         <label>接口地址</label>
         <input id="setBase" class="input" placeholder="https://api.deepseek.com/v1" />
@@ -494,7 +506,12 @@
       </div>
       <div class="field">
         <label>模型名</label>
-        <input id="setModel" class="input" placeholder="deepseek-chat" />
+        <div class="preset-row">
+          <input id="setModel" class="input" placeholder="deepseek-chat" />
+          <button class="btn ghost sm" id="btnFetchModels" type="button">拉取模型列表</button>
+        </div>
+        <select id="modelListSelect" class="input model-list-select" aria-label="已拉取的模型列表" hidden></select>
+        <span class="field-hint" id="modelListStatus">失败、空列表或超时不会改变当前已保存配置。</span>
       </div>
       <div class="field">
         <label>API Key <span class="key-state" id="keyState"></span></label>

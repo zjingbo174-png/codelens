@@ -607,6 +607,37 @@ function normalizeExplainPrefs(raw) {
   return out;
 }
 
+function cleanPresetText(value, max, fallback = '') {
+  return String(value == null ? '' : value).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) || fallback;
+}
+
+function normalizePreset(raw, idFallback = '') {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    id: cleanPresetText(src.id, 64, idFallback) || idFallback || `preset_${crypto.randomBytes(5).toString('hex')}`,
+    name: cleanPresetText(src.name, 40, '未命名预设'),
+    apiBase: normalizeBase(src.apiBase),
+    model: cleanPresetText(src.model, 80, 'deepseek-chat'),
+    apiKey: decryptKey(src.apiKey || ''),
+    keySource: cleanPresetText(src.keySource, 16),
+    keyCleared: !!src.keyCleared,
+  };
+}
+
+function publicPreset(p) {
+  return { id: p.id, name: p.name, apiBase: p.apiBase, model: p.model, hasKey: !!p.apiKey, keyHint: p.apiKey ? 'sk-••••••' : '', active: p.id === config.activePresetId };
+}
+
+function syncActivePreset() {
+  const active = (config.presets || []).find((p) => p.id === config.activePresetId);
+  if (!active) return;
+  active.apiBase = config.apiBase;
+  active.model = config.model;
+  active.apiKey = config.apiKey || '';
+  active.keySource = config.keySource || '';
+  active.keyCleared = !!config.keyCleared;
+}
+
 function loadConfig() {
   const raw = readRawConfig();
   config = {
@@ -617,7 +648,15 @@ function loadConfig() {
     keyCleared: !!raw.keyCleared,
     firstRunDone: !!raw.firstRunDone,
     explainPrefs: normalizeExplainPrefs(raw.explainPrefs),
+    activePresetId: cleanPresetText(raw.activePresetId, 64),
+    presets: [],
   };
+  config.presets = (Array.isArray(raw.presets) ? raw.presets : []).slice(0, 20).map((p) => normalizePreset(p)).filter((p) => p.id);
+  if (!config.presets.length) {
+    config.activePresetId = 'default';
+    config.presets.push({ id: 'default', name: '默认配置', apiBase: config.apiBase, model: config.model, apiKey: config.apiKey, keySource: config.keySource, keyCleared: config.keyCleared });
+  }
+  if (!config.presets.some((p) => p.id === config.activePresetId)) config.activePresetId = config.presets[0].id;
 
   if (!config.apiKey && !config.keyCleared) {
     const auto = detectLocalDeepSeekKey();
@@ -629,7 +668,9 @@ function loadConfig() {
   if (process.env.CODELENS_DISABLE_AI === '1') {
     config.apiKey = '';
     config.keySource = '';
+    for (const p of config.presets) { p.apiKey = ''; p.keySource = ''; }
   }
+  syncActivePreset();
   if (!config.firstRunDone) {
     config.firstRunDone = true;
     persistConfig();
@@ -650,6 +691,8 @@ function persistConfig() {
           keyCleared: !!config.keyCleared,
           firstRunDone: true,
           explainPrefs: normalizeExplainPrefs(config.explainPrefs),
+          activePresetId: config.activePresetId,
+          presets: (config.presets || []).map((p) => ({ id: p.id, name: p.name, apiBase: p.apiBase, model: p.model, apiKey: encryptKey(p.apiKey), keySource: p.keySource, keyCleared: !!p.keyCleared })),
         },
         null,
         2
@@ -672,6 +715,8 @@ function publicConfig() {
     keyHint: key ? 'sk-••••••' : '',
     keySource: config.keySource,
     explainPrefs: normalizeExplainPrefs(config.explainPrefs),
+    activePresetId: config.activePresetId,
+    presets: (config.presets || []).map(publicPreset),
     encryption: (() => {
       try {
         return safeStorage.isEncryptionAvailable();
@@ -711,6 +756,48 @@ function cleanApiError(status, text) {
   if (status === 429) return '请求过于频繁（429），请稍后再试。';
   if (status >= 500) return `模型服务暂时不可用（${status}）${detail ? '：' + detail : ''}`;
   return `请求失败（${status}）${detail ? '：' + detail : ''}`;
+}
+
+function modelsEndpoint(base) {
+  const b = normalizeBase(base).replace(/\/chat\/completions$/i, '');
+  return `${b}/models`;
+}
+
+async function listModelsFrom(input) {
+  const src = input && typeof input === 'object' ? input : {};
+  const base = normalizeBase(src.apiBase);
+  if (!/^https?:\/\//i.test(base)) return { ok: false, error: '接口地址必须以 http:// 或 https:// 开头，无法拉取模型列表。' };
+  let key = typeof src.apiKey === 'string' ? src.apiKey.trim() : '';
+  // A saved key is only ever sent to the same endpoint it belongs to. A different base must supply its own key.
+  if (!key && base === normalizeBase(config.apiBase)) key = config.apiKey || '';
+  if (!key) return { ok: false, error: '请先填写该服务的 API Key（已保存的密钥只会发送到它所属的接口地址）。' };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await net.fetch(modelsEndpoint(base), { method: 'GET', headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' }, signal: controller.signal });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      return { ok: false, error: cleanApiError(res.status, text).replace(/^API Key 无效/, '拉取模型列表失败：API Key 无效') };
+    }
+    let data;
+    try { data = await res.json(); } catch { return { ok: false, error: '服务返回的模型列表不是有效 JSON，当前配置未改变。' }; }
+    const rows = Array.isArray(data && data.data) ? data.data : (Array.isArray(data && data.models) ? data.models : []);
+    const names = [];
+    for (const row of rows) {
+      const value = typeof row === 'string' ? row : (row && (row.id || row.name));
+      const name = typeof value === 'string' ? value.trim() : '';
+      if (name && name.length <= 120 && !names.includes(name)) names.push(name);
+      if (names.length >= 200) break;
+    }
+    names.sort((a, b) => a.localeCompare(b));
+    if (!names.length) return { ok: false, error: '服务返回了空模型列表；可手动填写模型名，或确认接口支持 /models。' };
+    return { ok: true, models: names, count: names.length };
+  } catch (err) {
+    if (err && err.name === 'AbortError') return { ok: false, error: '拉取模型列表超时（8 秒），当前配置未改变。' };
+    return { ok: false, error: '无法连接模型服务拉取列表，当前配置未改变。' };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function callChat({ messages, json = false, stream = false, temperature = 0.3, maxTokens = 4096, onDelta = null, signal }) {
@@ -2097,8 +2184,65 @@ ipcMain.handle('config:save', (_evt, payload) => {
     config.keyCleared = true;
   }
   if (p.explainPrefs && typeof p.explainPrefs === 'object') config.explainPrefs = normalizeExplainPrefs(p.explainPrefs);
+  syncActivePreset();
   const ok = persistConfig();
   return { ok, config: publicConfig() };
+});
+
+ipcMain.handle('config:presets:list', () => ({
+  ok: true,
+  activePresetId: config.activePresetId,
+  presets: (config.presets || []).map(publicPreset),
+}));
+
+ipcMain.handle('config:preset:save', (_evt, payload) => {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  const name = cleanPresetText(p.name, 40);
+  if (!name) return { ok: false, error: '请先给预设起个名字（最多 40 字）。', config: publicConfig() };
+  const base = normalizeBase(p.apiBase);
+  if (!/^https?:\/\//i.test(base)) return { ok: false, error: '接口地址必须以 http:// 或 https:// 开头。', config: publicConfig() };
+  const model = cleanPresetText(p.model, 80, 'deepseek-chat');
+  let existing = p.id ? (config.presets || []).find((x) => x.id === p.id) : null;
+  if (!existing && (config.presets || []).length >= 20) return { ok: false, error: '最多保存 20 个服务预设。', config: publicConfig() };
+  const typedKey = typeof p.apiKey === 'string' ? p.apiKey.trim() : '';
+  const inheritCurrent = !typedKey && !existing && base === normalizeBase(config.apiBase) && !!config.apiKey;
+  const next = normalizePreset({
+    id: existing ? existing.id : `preset_${crypto.randomBytes(5).toString('hex')}`,
+    name, apiBase: base, model,
+    apiKey: typedKey ? typedKey : (existing ? existing.apiKey : (inheritCurrent ? config.apiKey : '')),
+    keySource: typedKey ? 'manual' : (existing ? existing.keySource : (inheritCurrent ? config.keySource : '')),
+    keyCleared: typedKey ? false : (existing ? !!existing.keyCleared : !inheritCurrent),
+  });
+  if (existing) {
+    Object.assign(existing, next);
+  } else {
+    config.presets.push(next);
+    existing = next;
+  }
+  if (p.makeActive !== false) {
+    config.activePresetId = existing.id;
+    config.apiBase = existing.apiBase;
+    config.model = existing.model;
+    config.apiKey = existing.apiKey;
+    config.keySource = existing.keySource;
+    config.keyCleared = existing.keyCleared;
+  }
+  const ok = persistConfig();
+  return ok ? { ok: true, activePresetId: config.activePresetId, config: publicConfig() } : { ok: false, error: '预设保存失败，请检查本地配置目录权限。', config: publicConfig() };
+});
+
+ipcMain.handle('config:preset:activate', (_evt, payload) => {
+  const id = cleanPresetText(payload && payload.id, 64);
+  const preset = (config.presets || []).find((p) => p.id === id);
+  if (!preset) return { ok: false, error: '找不到该服务预设，可能已被移除。', config: publicConfig() };
+  config.activePresetId = preset.id;
+  config.apiBase = preset.apiBase;
+  config.model = preset.model;
+  config.apiKey = preset.apiKey || '';
+  config.keySource = preset.keySource || '';
+  config.keyCleared = !!preset.keyCleared;
+  const ok = persistConfig();
+  return ok ? { ok: true, config: publicConfig() } : { ok: false, error: '切换预设失败：无法写入本地配置。', config: publicConfig() };
 });
 
 ipcMain.handle('ai:test', async (_evt, payload) => {
@@ -2122,6 +2266,8 @@ ipcMain.handle('ai:test', async (_evt, payload) => {
     config = saved;
   }
 });
+
+ipcMain.handle('ai:list-models', (_evt, payload) => listModelsFrom(payload));
 
 ipcMain.handle('ai:chat', async (event, payload) => {
   const { requestId, messages, json, stream, temperature, maxTokens } = payload || {};

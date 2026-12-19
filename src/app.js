@@ -173,6 +173,8 @@ public class BinarySearch {
       'settingsModal', 'btnSettingsClose', 'btnSettingsCancel', 'btnSettingsSave',
       'explainPrefs', 'prefExamples', 'prefPlain', 'prefUsage', 'prefKeypoints', 'prefBrief', 'prefCustom', 'explainPrefsHint',
       'setBase', 'setModel', 'setKey', 'keyState', 'keyHint', 'btnTestKey', 'btnClearKey',
+      'presetBox', 'presetSelect', 'presetState', 'presetName', 'presetHint', 'btnPresetActivate', 'btnPresetSave',
+      'btnFetchModels', 'modelListSelect', 'modelListStatus',
       'testResult', 'aboutVersion', 'linkGithub', 'toasts', 'splitter', 'aiChip', 'aiChipText',
       'rightTabs',
     ].forEach((id) => { dom[id] = document.getElementById(id); });
@@ -2635,7 +2637,24 @@ public class BinarySearch {
     renderExplainMeta();
   }
 
+  function renderPresetOptions(preferredId) {
+    const presets = Array.isArray(state.config.presets) ? state.config.presets : [];
+    dom.presetSelect.innerHTML = presets.map((p) => `<option value="${esc(p.id)}">${esc(p.name)} · ${esc(p.model)}${p.hasKey ? ' · 已存密钥' : ''}</option>`).join('');
+    const wanted = preferredId || state.config.activePresetId || (presets[0] && presets[0].id) || '';
+    if (presets.some((p) => p.id === wanted)) dom.presetSelect.value = wanted;
+    const active = presets.find((p) => p.id === state.config.activePresetId);
+    dom.presetState.textContent = active ? `当前生效：${active.name} · ${active.apiBase}` : '可保存多套接口地址、模型与密钥，切换只影响后续请求。';
+  }
+
   async function openSettings() {
+    renderPresetOptions();
+    dom.presetName.value = '';
+    dom.presetHint.textContent = '切换会立即启用所选预设；失败不会改动当前可用配置。';
+    dom.presetHint.className = 'field-hint';
+    dom.modelListSelect.hidden = true;
+    dom.modelListSelect.innerHTML = '';
+    dom.modelListStatus.textContent = '失败、空列表或超时不会改变当前已保存配置。';
+    dom.modelListStatus.className = 'field-hint';
     dom.setBase.value = state.config.apiBase || 'https://api.deepseek.com/v1';
     dom.setModel.value = state.config.model || 'deepseek-chat';
     dom.setKey.value = '';
@@ -2663,6 +2682,111 @@ public class BinarySearch {
     } catch { /* ignore */ }
     dom.settingsModal.hidden = false;
     dom.setBase.focus();
+  }
+
+  async function activateSelectedPreset() {
+    const id = dom.presetSelect.value;
+    if (!id || id === state.config.activePresetId) {
+      dom.presetHint.textContent = '下拉框里选中的已经是当前生效预设；可在上方表单修改后保存设置。';
+      return;
+    }
+    dom.btnPresetActivate.disabled = true;
+    try {
+      const res = await window.api.activatePreset(id);
+      if (!res || !res.ok) {
+        dom.presetHint.textContent = (res && res.error) || '切换预设失败，当前配置未改变。';
+        dom.presetHint.className = 'field-hint false';
+        toast((res && res.error) || '切换预设失败', 'err');
+        return;
+      }
+      state.config = res.config;
+      state.explain.cache.clear();
+      setAiStatus(state.config.hasKey ? 'online' : 'offline');
+      if (state.analysis) renderOverview();
+      const chosen = (state.config.presets || []).find((p) => p.id === res.config.activePresetId);
+      await openSettings();
+      renderExplainMeta();
+      dom.presetHint.textContent = `已切换到「${chosen ? chosen.name : '所选预设'}」；下一次 AI 请求使用 ${state.config.model}。`;
+      dom.presetHint.className = 'field-hint true';
+      toast('预设已切换', 'ok');
+    } catch (err) {
+      dom.presetHint.textContent = cleanErr(err);
+      dom.presetHint.className = 'field-hint false';
+    } finally {
+      dom.btnPresetActivate.disabled = false;
+    }
+  }
+
+  async function saveNewPreset() {
+    const name = dom.presetName.value.trim();
+    if (!name) {
+      dom.presetHint.textContent = '请先填写新预设名称（最多 40 字）。';
+      dom.presetHint.className = 'field-hint false';
+      dom.presetName.focus();
+      return;
+    }
+    dom.btnPresetSave.disabled = true;
+    try {
+      const res = await window.api.savePreset({
+        name,
+        apiBase: dom.setBase.value.trim(),
+        model: dom.setModel.value.trim(),
+        apiKey: dom.setKey.value.trim(),
+        makeActive: true,
+      });
+      if (!res || !res.ok) {
+        dom.presetHint.textContent = (res && res.error) || '保存预设失败，当前配置未改变。';
+        dom.presetHint.className = 'field-hint false';
+        toast((res && res.error) || '保存预设失败', 'err');
+        return;
+      }
+      state.config = res.config;
+      state.explain.cache.clear();
+      setAiStatus(state.config.hasKey ? 'online' : 'offline');
+      if (state.analysis) renderOverview();
+      await openSettings();
+      renderExplainMeta();
+      dom.presetHint.textContent = `已保存并切换到新预设「${name}」。`;
+      dom.presetHint.className = 'field-hint true';
+      toast('新预设已保存', 'ok');
+    } catch (err) {
+      dom.presetHint.textContent = cleanErr(err);
+      dom.presetHint.className = 'field-hint false';
+    } finally {
+      dom.btnPresetSave.disabled = false;
+    }
+  }
+
+  async function fetchModelList() {
+    dom.btnFetchModels.disabled = true;
+    dom.modelListStatus.textContent = '正在向当前表单的接口地址拉取模型列表…';
+    dom.modelListStatus.className = 'field-hint';
+    try {
+      const res = await window.api.listModels({
+        apiBase: dom.setBase.value.trim(),
+        apiKey: dom.setKey.value.trim() || undefined,
+      });
+      if (!res || !res.ok) {
+        dom.modelListSelect.hidden = true;
+        dom.modelListSelect.innerHTML = '';
+        dom.modelListStatus.textContent = (res && res.error) || '拉取模型列表失败，当前已保存配置未改变。';
+        dom.modelListStatus.className = 'field-hint false';
+        return;
+      }
+      const models = Array.isArray(res.models) ? res.models : [];
+      dom.modelListSelect.innerHTML = `<option value="">选择模型（共 ${models.length} 个）…</option>` + models.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join('');
+      dom.modelListSelect.hidden = false;
+      const current = dom.setModel.value.trim();
+      if (models.includes(current)) dom.modelListSelect.value = current;
+      dom.modelListStatus.textContent = `已获取 ${models.length} 个模型；选择后只更新模型输入框，保存设置后才生效。`;
+      dom.modelListStatus.className = 'field-hint true';
+    } catch (err) {
+      dom.modelListSelect.hidden = true;
+      dom.modelListStatus.textContent = cleanErr(err);
+      dom.modelListStatus.className = 'field-hint false';
+    } finally {
+      dom.btnFetchModels.disabled = false;
+    }
   }
 
   function closeSettings() {
@@ -3344,6 +3468,15 @@ public class BinarySearch {
     dom.btnSettingsCancel.addEventListener('click', closeSettings);
     dom.btnSettingsSave.addEventListener('click', saveSettings);
     dom.btnTestKey.addEventListener('click', testConnection);
+    dom.btnPresetActivate.addEventListener('click', activateSelectedPreset);
+    dom.btnPresetSave.addEventListener('click', saveNewPreset);
+    dom.btnFetchModels.addEventListener('click', fetchModelList);
+    dom.modelListSelect.addEventListener('change', () => {
+      if (!dom.modelListSelect.value) return;
+      dom.setModel.value = dom.modelListSelect.value;
+      dom.modelListStatus.textContent = `已选择模型 ${dom.modelListSelect.value}；点击「保存设置」后才会生效。`;
+      dom.modelListStatus.className = 'field-hint true';
+    });
     dom.btnClearKey.addEventListener('click', async () => {
       if (!state.config.hasKey) { toast('当前没有配置密钥', 'info'); return; }
       const res = await window.api.saveConfig({ clearKey: true });
