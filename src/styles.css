@@ -1094,7 +1094,7 @@ a:hover { text-decoration: underline; }
 .explain-step.collapsed > .step-title { font-size: 12px; font-weight: 600; color: var(--muted); }
 .explain-step.collapsed > .step-title::after { content: " …（已折叠）"; color: var(--faint); font-size: 10px; }
 
-/* v2 Day 2 · 当前步骤的单步问答（回答仅驻留在当前步骤面板内） */
+/* v2 Day 2–3 · 按步骤隔离的多轮问答（仅驻留内存，不写入存储） */
 .step-qa {
   display: flex;
   flex-direction: column;
@@ -1112,7 +1112,11 @@ a:hover { text-decoration: underline; }
 }
 .step-qa [hidden] { display: none !important; }
 .step-qa-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.step-qa-title-wrap, .step-qa-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .step-qa-title { font-size: 11.5px; font-weight: 650; color: var(--text); }
+.step-qa-count { padding: 1px 6px; border: 1px solid var(--line-soft); border-radius: 999px; color: var(--muted); font-size: 10.5px; white-space: nowrap; }
+.step-qa .step-qa-clear { height: 26px; padding: 0 8px; font-size: 10.5px; color: var(--muted); }
+.step-qa .step-qa-clear:hover { color: var(--text); }
 .step-qa-badge {
   padding: 2px 8px;
   border: 1px solid var(--line);
@@ -1126,6 +1130,34 @@ a:hover { text-decoration: underline; }
 .step-qa[data-source="local"] .step-qa-badge { color: var(--green); border-color: rgba(52, 211, 153, 0.28); background: rgba(52, 211, 153, 0.06); }
 .step-qa[data-state="error"] .step-qa-badge { color: var(--red); border-color: rgba(251, 113, 133, 0.3); background: rgba(251, 113, 133, 0.07); }
 .step-qa[data-state="stopped"] .step-qa-badge { color: var(--amber); border-color: rgba(251, 191, 36, 0.28); background: rgba(251, 191, 36, 0.06); }
+.step-qa-history { display: flex; flex-direction: column; gap: 9px; max-height: 300px; overflow-y: auto; padding-right: 3px; scrollbar-gutter: stable; }
+.step-qa-history:empty { display: none; }
+.step-qa-turn { padding: 8px 9px; border: 1px solid var(--line-soft); border-radius: 8px; background: var(--panel-3); }
+.step-qa-turn-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.step-qa-question { flex: 1 1 160px; color: var(--text); font-weight: 600; line-height: 1.6; overflow-wrap: anywhere; }
+.step-qa-question::before { content: '问'; margin-right: 6px; color: var(--accent-2); font-size: 10.5px; font-weight: 650; }
+.step-qa-turn-meta { color: var(--muted); font-size: 10.5px; line-height: 1.8; white-space: nowrap; }
+.step-qa-turn[data-source="ai"] .step-qa-turn-meta { color: var(--accent-2); }
+.step-qa-turn[data-source="local"] .step-qa-turn-meta { color: var(--green); }
+.step-qa-turn[data-status="error"] .step-qa-turn-meta { color: var(--red); }
+.step-qa-turn[data-status="stopped"] .step-qa-turn-meta { color: var(--amber); }
+.step-qa-quick-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.step-qa-quick-label { color: var(--faint); font-size: 10.5px; }
+.step-qa-quick {
+  padding: 3px 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  background: var(--panel-3);
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+.step-qa-quick:hover:not(:disabled) { border-color: rgba(34, 211, 238, 0.38); background: rgba(34, 211, 238, 0.06); color: var(--accent-2); }
+.step-qa-quick:focus-visible, .step-qa .step-qa-clear:focus-visible { outline: 1px solid var(--accent-2); outline-offset: 2px; }
+.step-qa-quick:disabled { opacity: 0.45; cursor: default; }
+.step-qa-empty { padding: 3px 1px; color: var(--faint); font-size: 11.5px; line-height: 1.6; }
 .step-qa-form { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .step-qa-input {
   flex: 1 1 150px;
@@ -1147,6 +1179,7 @@ a:hover { text-decoration: underline; }
 .step-qa .step-qa-stop { flex: 0 0 auto; height: 31px; color: var(--amber); border-color: rgba(251, 191, 36, 0.3); }
 .step-qa-hint { font-size: 10.5px; line-height: 1.55; color: var(--faint); }
 .step-qa-answer {
+  margin-top: 6px;
   padding: 8px 10px;
   border: 1px solid var(--line-soft);
   border-radius: 8px;
@@ -1157,6 +1190,6 @@ a:hover { text-decoration: underline; }
   overflow-wrap: anywhere;
   user-select: text;
 }
-.step-qa[data-source="ai"] .step-qa-answer { border-left: 2px solid var(--accent-2); }
-.step-qa[data-source="local"] .step-qa-answer { border-left: 2px solid var(--green); }
+.step-qa-turn[data-source="ai"] .step-qa-answer { border-left: 2px solid var(--accent-2); }
+.step-qa-turn[data-source="local"] .step-qa-answer { border-left: 2px solid var(--green); }
 .step-qa-error { font-size: 11.5px; line-height: 1.6; color: var(--red); overflow-wrap: anywhere; }
