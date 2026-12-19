@@ -798,6 +798,152 @@ async function runUserCodeInner(p, entry) {
 }
 
 // ---------------------------------------------------------------------------
+// Python real trace (Day 6)
+// The renderer submits only Python source + optional stdin. The real Python
+// process runs the program under scripts/py-trace.py; events come from
+// sys.settrace, never from the AI or a static simulation.
+// ---------------------------------------------------------------------------
+function pythonTraceScriptPath() {
+  if (app.isPackaged) {
+    const unpacked = path.join(process.resourcesPath, 'app.asar.unpacked', 'scripts', 'py-trace.py');
+    if (fs.existsSync(unpacked)) return unpacked;
+  }
+  return path.join(__dirname, 'scripts', 'py-trace.py');
+}
+
+async function runPythonTrace(payload) {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  if (p.language !== 'python') {
+    return { ok: false, code: 'UNSUPPORTED_LANGUAGE', message: '真实轨迹目前仅支持 Python；本次没有执行代码。', steps: [] };
+  }
+  if (typeof p.code !== 'string' || !p.code.trim()) {
+    return { ok: false, code: 'EMPTY_CODE', message: '编辑器里还没有可追踪的 Python 代码。', steps: [] };
+  }
+  if (p.code.length > RUN_MAX_CODE_CHARS) {
+    return { ok: false, code: 'CODE_TOO_LARGE', message: `代码超过 ${RUN_MAX_CODE_CHARS} 字符上限；本次没有执行，也没有生成调试步骤。`, steps: [] };
+  }
+  const input = p.input == null ? '' : p.input;
+  if (typeof input !== 'string') {
+    return { ok: false, code: 'INVALID_REQUEST', message: '标准输入必须是文本。', steps: [] };
+  }
+  if (input.length > RUN_MAX_INPUT_CHARS) {
+    return { ok: false, code: 'INPUT_TOO_LARGE', message: `标准输入超过 ${RUN_MAX_INPUT_CHARS} 字符上限；本次没有执行，也没有生成调试步骤。`, steps: [] };
+  }
+  const python = await detectPythonRuntime();
+  if (!python) {
+    return { ok: false, code: 'RUNTIME_UNAVAILABLE', message: '未检测到本地 Python 3 运行时。安装 Python 后重试；本次没有执行，也没有生成调试步骤。', steps: [] };
+  }
+  const script = pythonTraceScriptPath();
+  if (!fs.existsSync(script)) {
+    return { ok: false, code: 'TRACE_HELPER_MISSING', message: '找不到本地 Python 轨迹采集器；本次没有执行，也没有生成调试步骤。', steps: [] };
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codelens-trace-'));
+  const sourceFile = path.join(dir, 'main.py');
+  const traceFile = path.join(dir, 'trace.json');
+  fs.writeFileSync(sourceFile, p.code, 'utf8');
+  const startedAt = Date.now();
+  return await new Promise((resolve) => {
+    let settled = false;
+    let timedOut = false;
+    let graceTimer = null;
+    let child = null;
+    let timer = null;
+    const stdoutCollector = createRunOutputCollector(RUN_MAX_OUTPUT_BYTES);
+    const stderrCollector = createRunOutputCollector(RUN_MAX_OUTPUT_BYTES);
+    const runtime = { language: 'python', label: 'Python', version: python.version };
+    const base = () => ({
+      runtime,
+      durationMs: Date.now() - startedAt,
+      stdout: stdoutCollector.text(),
+      stderr: stderrCollector.text(),
+      stdoutTruncated: stdoutCollector.truncated,
+      stderrTruncated: stderrCollector.truncated,
+    });
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (graceTimer) clearTimeout(graceTimer);
+      cleanupRunDir(dir);
+      resolve(result);
+    };
+    const failed = (code, message, extra) => finish(Object.assign(base(), {
+      ok: false, code, message, steps: [], ...(extra || {}),
+    }));
+    try {
+      child = spawn(python.command, python.prefixArgs.concat(['-I', '-u', '-X', 'utf8', script, sourceFile, traceFile]), {
+        cwd: dir,
+        env: Object.assign({}, process.env, { PYTHONDONTWRITEBYTECODE: '1', PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }),
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      failed('TRACE_FAILED', '无法启动 Python 真实运行：' + (err && err.message ? err.message : '未知错误'));
+      return;
+    }
+    child.stdout.on('data', (chunk) => stdoutCollector.push(chunk));
+    child.stderr.on('data', (chunk) => stderrCollector.push(chunk));
+    child.stdin.on('error', () => {});
+    child.on('error', (err) => failed('TRACE_FAILED', '无法启动 Python 真实运行：' + (err && err.message ? err.message : '未知错误')));
+    child.on('close', (exitCode) => {
+      if (timedOut) {
+        failed('TIMEOUT', `真实轨迹运行超过 ${RUN_HARD_TIMEOUT_MS / 1000} 秒，已终止 Python 进程；未生成调试步骤。`);
+        return;
+      }
+      let trace = null;
+      try {
+        trace = JSON.parse(fs.readFileSync(traceFile, 'utf8'));
+      } catch {
+        trace = null;
+      }
+      if (!trace) {
+        failed('TRACE_UNAVAILABLE', `Python 进程结束（退出码 ${exitCode}），但没有返回可读取的轨迹；未生成调试步骤。`);
+        return;
+      }
+      if (exitCode !== 0 || trace.ok !== true) {
+        const err = trace.error || {};
+        const statement = err.type ? `${err.type}: ${err.message}` : `退出码 ${exitCode}`;
+        failed('TRACE_EXECUTION_FAILED', '真实运行失败：' + statement, {
+          exitCode: typeof exitCode === 'number' ? exitCode : -1,
+          error: { type: err.type || 'RuntimeError', message: err.message || statement, line: err.line || null },
+        });
+        return;
+      }
+      const steps = Array.isArray(trace.steps) ? trace.steps : [];
+      if (!steps.length) {
+        failed('NO_TRACE_EVENTS', 'Python 进程已结束，但没有记录到可展示的语句事件；不生成模拟步骤。', { exitCode: 0 });
+        return;
+      }
+      // These events are written by the tracer, but retain a defensive shape
+      // check because malformed trace data must never become fake UI steps.
+      const valid = steps.every((s) => s && Number.isInteger(s.line) && s.line > 0 && typeof s.title === 'string');
+      if (!valid) {
+        failed('TRACE_INVALID', '轨迹数据格式无效，无法确认步骤来源；不显示可能误导的调试步骤。', { exitCode: 0 });
+        return;
+      }
+      finish(Object.assign(base(), {
+        ok: true,
+        code: 'TRACE_OK',
+        exitCode: typeof exitCode === 'number' ? exitCode : 0,
+        traceTruncated: trace.truncated === true,
+        steps,
+      }));
+    });
+    timer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      terminateRunProcess(child);
+      graceTimer = setTimeout(() => {
+        if (settled) return;
+        try { if (child) child.kill('SIGKILL'); } catch {}
+        failed('TIMEOUT', `真实轨迹运行超过 ${RUN_HARD_TIMEOUT_MS / 1000} 秒，已终止 Python 进程；未生成调试步骤。`);
+      }, RUN_KILL_GRACE_MS);
+    }, RUN_HARD_TIMEOUT_MS);
+    try { child.stdin.end(input, 'utf8'); } catch {}
+  });
+}
+
+// ---------------------------------------------------------------------------
 // IPC
 // ---------------------------------------------------------------------------
 ipcMain.handle('run:info', async () => {
@@ -820,6 +966,7 @@ ipcMain.handle('run:info', async () => {
 
 ipcMain.handle('run:execute', async (_evt, payload) => runUserCode(payload));
 ipcMain.handle('run:cancel', async (_evt, requestId) => cancelRunRequest(requestId));
+ipcMain.handle('trace:python', async (_evt, payload) => runPythonTrace(payload));
 
 ipcMain.handle('config:get', () => publicConfig());
 

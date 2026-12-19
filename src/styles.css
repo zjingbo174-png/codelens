@@ -926,12 +926,20 @@ a:hover { text-decoration: underline; }
 .debug-input-row { display: flex; gap: 8px; width: min(520px, 100%); }
 .debug-input-row .input { flex: 1; }
 .debug-tip { margin-top: 12px; font-size: 11px; color: var(--faint); }
+.debug-error { display: flex; flex-direction: column; align-items: flex-start; max-width: 680px; margin: 4vh auto 0; padding: 22px 24px; border-radius: 16px; border: 1px solid rgba(251, 113, 133, 0.32); background: linear-gradient(135deg, rgba(251, 113, 133, 0.1), rgba(124, 140, 255, 0.04)); }
+.debug-error[hidden] { display: none; }
+.debug-error-kicker { color: var(--red); font-size: 10px; letter-spacing: 1.4px; font-weight: 700; }
+.debug-error h2 { margin: 8px 0 6px; font-size: 19px; }
+.debug-error p { margin: 0 0 14px; color: var(--muted); font-size: 12.5px; line-height: 1.75; }
+.debug-error pre { box-sizing: border-box; width: 100%; max-height: 260px; overflow: auto; margin: 0 0 15px; padding: 12px 14px; border-radius: 10px; border: 1px solid rgba(251, 113, 133, 0.22); background: var(--code-bg); color: var(--red); font: 11.5px/1.7 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 
 .scenario-card { position: relative; padding: 13px 15px; border-radius: 13px; border: 1px solid var(--line); background: linear-gradient(135deg, rgba(124, 140, 255, 0.1), rgba(34, 211, 238, 0.04)); margin-bottom: 12px; }
 .scenario-label { font-size: 9.5px; letter-spacing: 1.2px; color: var(--faint); text-transform: uppercase; margin-bottom: 4px; }
 .scenario-title { font-size: 13.5px; font-weight: 650; }
 .scenario-input { margin-top: 4px; font-family: var(--mono); font-size: 11.5px; color: var(--accent-2); white-space: pre-wrap; word-break: break-word; }
 .local-badge { position: absolute; right: 12px; top: 12px; font-size: 9.5px; color: var(--amber); border: 1px solid rgba(251, 191, 36, 0.25); background: rgba(251, 191, 36, 0.08); padding: 2px 6px; border-radius: 5px; }
+.local-badge.real { color: var(--green); border-color: rgba(52, 211, 153, 0.32); background: rgba(52, 211, 153, 0.09); }
+.debug[data-source="python-real"] .step-card { border-color: rgba(52, 211, 153, 0.28); background: linear-gradient(135deg, rgba(52, 211, 153, 0.08), rgba(124, 140, 255, 0.05)); }
 
 .debug-controls { display: flex; align-items: center; gap: 9px; padding: 9px 12px; border-radius: 13px; border: 1px solid var(--line); background: var(--panel-2); margin-bottom: 12px; }
 .ctrl-btn { width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; border: 1px solid var(--line); background: var(--panel-3); color: var(--text-2); }

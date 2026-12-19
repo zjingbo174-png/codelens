@@ -205,7 +205,7 @@
         <section class="tab-page" id="tab-debug">
           <div class="loading-block" id="debugLoading" hidden>
             <div class="spinner"></div>
-            <div id="debugLoadingText">正在设计执行样例并生成调试轨迹…</div>
+            <div id="debugLoadingText">正在运行代码并采集真实轨迹…</div>
           </div>
           <div class="debug-empty" id="debugEmpty">
             <div class="debug-illustration">
@@ -213,12 +213,19 @@
               <span class="dbg-cursor"></span>
             </div>
             <h2>用一个具体例子，走一遍代码</h2>
-            <p>码镜会挑选或使用你给的输入，像调试器一样逐行执行：左侧源码高亮当前行，右侧同步显示变量与输出。</p>
+            <p>Python 会在本机真实运行，用实际的行、变量快照和输出驱动调试面板。其他语言目前仍使用讲解演示。</p>
             <div class="debug-input-row">
-              <input id="debugHint" class="input" placeholder="想用什么例子跑一遍？（可选，例如 arr = [5, 2, 9]）" />
+              <input id="debugHint" class="input" placeholder="程序标准输入（Python 可选；例如 5 2 9）" />
               <button class="btn primary" id="btnTrace">生成调试演示</button>
             </div>
-            <div class="debug-tip">也可以直接点上方讲解区的「调试模式」</div>
+            <div class="debug-tip">Python 真实轨迹会执行整份代码；输入按标准输入传给程序，不会作为代码执行</div>
+          </div>
+          <div class="debug-error" id="debugError" hidden>
+            <div class="debug-error-kicker">REAL TRACE · FAILED</div>
+            <h2>没有生成调试步骤</h2>
+            <p>本次真实运行没有成功完成。下面是本地 Python 进程返回的错误，不会用模拟步骤替代。</p>
+            <pre id="debugErrorText"></pre>
+            <button class="btn sm" id="btnDebugErrorRetry" type="button">重新运行</button>
           </div>
           <div class="debug" id="debugContent" hidden>
             <div class="scenario-card">

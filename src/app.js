@@ -108,7 +108,7 @@ public class BinarySearch {
     level: 'reader',
     config: { hasKey: false, apiBase: '', model: '', keyHint: '', keySource: '' },
     explain: { target: 'overall', content: '', status: 'idle', requestId: null, ai: false, cache: new Map(), seq: 0 },
-    trace: { target: 'overall', data: null, index: 0, playing: false, timer: null, speed: 1, status: 'idle', cache: new Map(), hint: '' },
+    trace: { target: 'overall', data: null, index: 0, playing: false, timer: null, speed: 1, status: 'idle', cache: new Map(), hint: '', error: '', reqSeq: 0 },
     selectedModuleId: null,
     activeLine: 0,
     pendingExplainLine: 0,
@@ -141,6 +141,7 @@ public class BinarySearch {
       'explainTarget', 'btnRegenExplain', 'btnExport', 'btnDebug', 'explainMeta',
       'explainContent', 'explainEmpty', 'btnExplainStart',
       'debugEmpty', 'debugContent', 'debugLoading', 'debugLoadingText', 'debugHint', 'btnTrace',
+      'debugError', 'debugErrorText', 'btnDebugErrorRetry',
       'dbgTitle', 'dbgInput', 'dbgLocalBadge', 'dbgPrev', 'dbgPlay', 'dbgPlayIcon', 'dbgNext',
       'dbgProgress', 'dbgProgressText', 'dbgSpeed', 'dbgStepLine', 'dbgStepTitle', 'dbgStepDetail',
       'dbgStepCode', 'dbgVars', 'dbgOutput', 'dbgTimeline', 'dbgResult', 'debugDot',
@@ -1036,6 +1037,7 @@ public class BinarySearch {
     if (text) dom.debugLoadingText.textContent = text;
     if (on) {
       dom.debugEmpty.hidden = true;
+      dom.debugError.hidden = true;
       dom.debugContent.hidden = true;
     }
   }
@@ -1045,11 +1047,24 @@ public class BinarySearch {
       setDebugLoading(true);
       return;
     }
+    if (state.trace.error && !state.trace.data) {
+      dom.debugEmpty.hidden = true;
+      dom.debugContent.hidden = true;
+      dom.debugLoading.hidden = true;
+      dom.debugError.hidden = false;
+      dom.debugErrorText.textContent = state.trace.error;
+      dom.dbgLocalBadge.hidden = true;
+      dom.dbgLocalBadge.classList.remove('real');
+      return;
+    }
+    dom.debugError.hidden = true;
     const data = state.trace.data;
     if (!data) {
       dom.debugEmpty.hidden = false;
       dom.debugContent.hidden = true;
       dom.debugLoading.hidden = true;
+      dom.dbgLocalBadge.hidden = true;
+      dom.dbgLocalBadge.classList.remove('real');
       return;
     }
     dom.debugEmpty.hidden = true;
@@ -1057,7 +1072,10 @@ public class BinarySearch {
     dom.debugContent.hidden = false;
     dom.dbgTitle.textContent = data.title || '调试演示';
     dom.dbgInput.textContent = [data.input ? '输入：' + data.input : '', data.expect ? '预期：' + data.expect : ''].filter(Boolean).join('  ·  ');
-    dom.dbgLocalBadge.hidden = !data.local;
+    dom.dbgLocalBadge.hidden = !(data.local || data.real);
+    dom.dbgLocalBadge.textContent = data.real ? '真实运行 · Python' : '本地演示';
+    dom.dbgLocalBadge.classList.toggle('real', !!data.real);
+    dom.debugContent.dataset.source = data.real ? 'python-real' : (data.local ? 'local-demo' : 'ai-demo');
     const steps = data.steps || [];
     const step = steps[state.trace.index] || steps[0];
     if (!step) return;
@@ -1070,10 +1088,21 @@ public class BinarySearch {
       : '<div class="var-empty">这一步还没有变量</div>';
 
     const outputs = [];
+    let realOut = '';
+    let realErr = '';
     for (let i = 0; i <= state.trace.index && i < steps.length; i++) {
-      if (steps[i].output) outputs.push(steps[i].output);
+      if (data.real) {
+        if (steps[i].output) realOut += steps[i].output;
+        if (steps[i].errorOutput) realErr += steps[i].errorOutput;
+      } else if (steps[i].output) outputs.push(steps[i].output);
     }
-    dom.dbgOutput.textContent = outputs.length ? outputs.join('\n') : '（暂无输出）';
+    if (data.real) {
+      dom.dbgOutput.textContent = realOut && realErr
+        ? '标准输出：\n' + realOut + (realOut.endsWith('\n') ? '' : '\n') + '标准错误：\n' + realErr
+        : (realOut || realErr || '（暂无输出）');
+    } else {
+      dom.dbgOutput.textContent = outputs.length ? outputs.join('\n') : '（暂无输出）';
+    }
 
     dom.dbgProgress.style.width = `${steps.length <= 1 ? 100 : (state.trace.index / (steps.length - 1)) * 100}%`;
     dom.dbgProgressText.textContent = `${state.trace.index + 1} / ${steps.length}`;
@@ -1084,7 +1113,9 @@ public class BinarySearch {
 
     if (state.trace.index >= steps.length - 1) {
       dom.dbgResult.hidden = false;
-      dom.dbgResult.innerHTML = `<b>演示结束：</b>${esc(data.summary || '')}${data.expect ? `<br><span class="var-line">预期结果：${esc(data.expect)}</span>` : ''}`;
+      dom.dbgResult.innerHTML = data.real
+        ? `<b>真实运行结束：</b>${esc(data.summary || '')}${data.traceTruncated ? '<br><span class="var-line">轨迹事件超过保留上限，只展示了前一部分真实事件；程序仍真实执行完毕。</span>' : ''}`
+        : `<b>演示结束：</b>${esc(data.summary || '')}${data.expect ? `<br><span class="var-line">预期结果：${esc(data.expect)}</span>` : ''}`;
     } else {
       dom.dbgResult.hidden = true;
     }
@@ -1155,18 +1186,84 @@ public class BinarySearch {
     renderDebug();
   }
 
+  function traceErrorText(res) {
+    let text = (res && res.message) || 'Python 真实运行失败，但没有返回错误说明。';
+    const detail = String((res && res.stderr) || '').trim();
+    if (detail && !text.includes(detail)) text += '\n\n' + detail;
+    return text;
+  }
+
+  async function generatePythonTrace(traceState, seq, hint) {
+    pauseDebug();
+    traceState.error = '';
+    traceState.data = null;
+    const codeHash = state.codeHash;
+    setDebugLoading(true, '正在本地运行 Python 并采集真实轨迹…');
+    try {
+      if (!window.api || typeof window.api.runPythonTrace !== 'function') {
+        throw new Error('当前桌面环境没有提供本地 Python 轨迹服务。');
+      }
+      const res = await window.api.runPythonTrace({ language: 'python', code: state.code, input: hint });
+      if (state.trace !== traceState || traceState.reqSeq !== seq || state.codeHash !== codeHash) return;
+      setDebugLoading(false);
+      if (!res || !res.ok) {
+        traceState.data = null;
+        traceState.error = traceErrorText(res);
+        traceState.index = 0;
+        renderDebug();
+        toast('Python 真实轨迹未生成：' + ((res && res.message) || '本地运行失败'), 'err', 5200);
+        return;
+      }
+      const runtime = res.runtime || {};
+      const inputText = hint ? (hint.length > 140 ? hint.slice(0, 139) + '…' : hint) : '（无标准输入）';
+      traceState.data = {
+        title: 'Python 真实运行轨迹',
+        real: true,
+        local: false,
+        input: inputText,
+        runtime,
+        stdout: res.stdout,
+        stderr: res.stderr,
+        exitCode: res.exitCode,
+        traceTruncated: !!res.traceTruncated,
+        summary: `${runtime.label || 'Python'} ${runtime.version || ''} · 退出码 ${res.exitCode} · ${res.durationMs} ms · ${res.steps.length} 个真实事件`,
+        steps: res.steps,
+      };
+      traceState.index = 0;
+      renderDebug();
+      toast('Python 真实轨迹已生成：' + res.steps.length + ' 个事件，按空格或 ▶ 回放', 'ok');
+    } catch (err) {
+      if (state.trace !== traceState || traceState.reqSeq !== seq || state.codeHash !== codeHash) return;
+      setDebugLoading(false);
+      traceState.data = null;
+      traceState.error = '无法取得 Python 真实轨迹：' + cleanErr(err) + '\n没有执行成功证据时，不会用模拟步骤代替。';
+      traceState.index = 0;
+      renderDebug();
+      toast('无法取得 Python 真实轨迹：' + cleanErr(err), 'err', 5200);
+    }
+  }
+
   async function generateTrace(hint) {
     if (!state.analysis) {
       toast('请先解析代码', 'warn');
       return;
     }
+    if (state.trace.status === 'loading') return;
     if (state.srcMode !== 'view') showCodeView();
     setTab('debug');
     const target = state.explain.target && state.explain.target !== 'overall' && state.analysis.modules.some((m) => m.id === state.explain.target)
       ? state.explain.target
       : state.selectedModuleId || 'overall';
-    state.trace.target = target;
-    state.trace.hint = String(hint || '').trim();
+    const traceState = state.trace;
+    const seq = ++traceState.reqSeq;
+    traceState.target = target;
+    traceState.hint = String(hint || '').trim();
+    traceState.error = '';
+
+    if (state.analysis.language === 'python') {
+      await generatePythonTrace(traceState, seq, traceState.hint);
+      return;
+    }
 
     const key = traceCacheKey(target, state.trace.hint);
     if (state.trace.cache.has(key)) {
@@ -1244,7 +1341,7 @@ public class BinarySearch {
     state.analysisStale = false;
     state.codeHash = hash(code);
     state.explain = { target: 'overall', content: '', status: 'idle', requestId: null, ai: false, cache: new Map(), seq: 0 };
-    state.trace = { target: 'overall', data: null, index: 0, playing: false, timer: null, speed: state.trace.speed || 1, status: 'idle', cache: new Map(), hint: '' };
+    state.trace = { target: 'overall', data: null, index: 0, playing: false, timer: null, speed: state.trace.speed || 1, status: 'idle', cache: new Map(), hint: '', error: '', reqSeq: 0 };
     state.activeLine = 0;
     state.pendingExplainLine = 0;
     const first = analysis.modules.find((m) => m.kind !== 'class') || analysis.modules[0];
@@ -1927,6 +2024,7 @@ public class BinarySearch {
     dom.btnDebugAll.addEventListener('click', () => generateTrace(''));
     dom.btnDebug.addEventListener('click', () => generateTrace(''));
     dom.btnTrace.addEventListener('click', () => generateTrace(dom.debugHint.value));
+    dom.btnDebugErrorRetry.addEventListener('click', () => generateTrace(dom.debugHint.value));
 
     dom.dbgPrev.addEventListener('click', () => setDebugIndex(state.trace.index - 1, true));
     dom.dbgNext.addEventListener('click', () => setDebugIndex(state.trace.index + 1, true));
