@@ -20,7 +20,7 @@
 - `src/index.html`：运行页增加停止按钮、可见的边界说明、输出截断徽标占位、重新运行时的安全提示文案。
 - `src/app.js`：在进入编辑器的文档变更后广播 `codelens:document-changed`；超大文本（> 60,000 字符）跳过语法高亮，直接安全转义显示，保证边界校验本身可用；既有讲解和调试渲染未改语义。
 - `src/styles.css`：只追加停止按钮、超时/告警/截断徽标和大文本相关样式。
-- `scripts/test-v2-day5.js`：两个隔离 Electron 实例（正常 PATH 与去掉 Python 的 PATH）的端到端脚本。真实启动 JavaScript 父/孙进程验证超时清理与取消，驱动真实界面状态，并直接调用桥接层覆盖并发、重复请求、字节边界与缺运行时的主进程拒绝。
+- `scripts/test-v2-day5.js`：三个隔离 Electron 实例（正常 PATH、去掉 Python 的 PATH、以及三个 Python 探测候选都存在但响应很慢的 PATH）的端到端脚本。真实启动 JavaScript 父/孙进程验证超时清理与取消，驱动真实界面状态，并直接调用桥接层覆盖并发、重复请求、字节边界与缺运行时的主进程拒绝。复核后增加的边界与终态断言见第 6 节。
 - `docs/v2-day5-boundaries.png`：真实 Electron 中运行超时后的界面截图，显示已终止、真实 PID 输出和独立 stderr 卡。
 - `docs/v2-day5-acceptance.md`、`docs/v2-incremental-plan.md`：本记录与阶段状态。
 
@@ -29,7 +29,7 @@
 - Windows；Electron 45.6.1；应用主进程检测到 Electron 内置 **Node.js 24.23.0**，正常 PATH 下检测到 **Python 3.14.6**。超时测试在被测应用内使用该 Electron 可执行文件（`ELECTRON_RUN_AS_NODE`）启动孙进程。
 - 每个实例使用独立临时 `--user-data-dir`，带 `CODELENS_DISABLE_AI=1` 启动；不调用 AI、不需要真实 Key、不访问外网。
 - D5 脚本用真实 UI 点击运行、停止、切换语言，也直接调用 `window.api.runExecute` / `runCancel` 验证不可见的主进程边界；后者不伪造 UI 输出，只检查返回的错误码与成功后的本地输出。超时/取消测试核验的是真实操作系统进程，不是定时器或假服务。
-- 输出测试通过真实 Node 子进程写 stdout/stderr；边界值分别用 65,536 / 65,537 字节、120,000 / 90,000 字节与 30,000 个汉字验证。输出文本按页面展示值断言。
+- 输出测试通过真实 Node 子进程写 stdout/stderr；边界值分别用 65,536 / 65,537 字节、120,000 / 90,000 字节与 30,000 个汉字验证。复核又加入 4 字节 UTF-8 字符（😀）截断边界、恰好 200,000 / 100,000 字符的输入上限，以及非零退出与截断同时发生。输出文本按页面展示值断言。
 
 命令：
 
@@ -92,3 +92,20 @@ Verified: no-key local explanation, 4 steps, prev/next, individual fold, fold al
 - 输出超限后进程继续运行到结束，因此仍然可能占用 8 秒或写出磁盘/网络；64 KiB 只是显示/回传预览上限，不是进程产生的系统级配额。大型输出、超时和取消都是内存结果，不落盘、不进入讲解上下文、刷新后清空。
 - 时间限制是总 8 秒硬超时，不是“8 秒无输出”空闲超时，也不是可配置项；取消与超时只在本轮 Windows 进程树终止机制上实测，Linux/macOS 需后续实现与验证。保留的输出是终止前异步收到的内容，不保证恰好截到最后一字节。
 - **尚未开展、留给 D6**：Python 真实执行轨迹（行/变量/输出事件）与现有调试面板接通、区分真实轨迹与模拟；D5 只保证真实运行、边界、取消、超时与结果隔离，不生成任何执行步骤或变量轨迹。全部运行仍以本机可信学习代码为前提，不是恶意代码沙箱。
+
+## 6. 独立复核后的修订（2026-12-19）
+
+复核不只重跑原有验收，还从“用户看到的终态是否说真话、边界是否真的可达”重新检查实现并增加反例。完整评价、证据与未改项见 `docs/v2-day5-audit.md`；本节记录代码与验收清单的变化。
+
+1. **修复：非零退出且输出截断不能再显示成普通警告。** 原来进入截断分支后，无论退出码为何都显示黄色的“运行结束”；现在退出码非零时仍为红色“运行失败 · 输出已截断 · 退出码 N”，只保留此前已收到的输出，提示同时说明执行失败与截断。退出码 0 的截断仍是黄色警告。
+2. **修复：在运行时探测期间停止，不能再画出两张空输出卡。** 此时主进程根本没有启动进程；界面现在只显示“已停止运行”和“本地进程尚未启动，没有可显示的输出”，隐藏输出、元数据与空占位。已经开始执行后的取消仍保留真实部分输出，行为不变。
+3. **增补验收：** 恰好 200,000 / 100,000 字符应接受；200,001 字符的代码即使带磁盘写入副作用，也必须在启动前拒绝且文件不出现；65,536 / 65,537 与 4 字节 UTF-8 截断边界；非零退出 7 与截断同时发生时保持失败；真实延迟探测时取消不产生假输出。D5 脚本现在启动三个隔离 Electron 实例，最后一个用临时副本伪造三个失联的 Python 入口，只用于命中“尚未 spawn 的取消”，不替换真实运行主路径。
+4. **最终实跑：**
+
+```text
+[pass] Day 5 run boundaries: Node.js 24.23.0; inclusive limits/nonzero+truncated/UTF-8 boundary/prestart-cancel/empty/oversize/truncated/timeout(kill tree 25180,27600)/cancel/stale-result/3-concurrency/missing-Python preflight; timeout=8297ms cancel=683ms
+[pass] Day 3 scoped multi-turn QA: local quick ask, AI context carry, clear resets context, per-step history isolation, late reply after switch/stop/clear/rerender, error recovery, reload; fake requests=12
+[pass] Day 4 real execution: Node.js 24.23.0 + Python 3.14.6; stdin/stdout/stderr, exit 0/1/7, syntax failure, unsupported language, editor unchanged
+```
+
+Day 1 冒烟与上述 D3、D4、修订后的 D5 均通过。D2 的 `scripts/test-v2-day2.js` 是单轮交互的旧脚本：它仍要求提交后保留输入并只保留一条回答，而 D3 起已交付“提交后清空输入、按步骤保留多轮、切回步骤恢复历史”。该差异属于过期测试语义，不是界面回归；D3 测试已替代这一覆盖，D2 旧脚本未纳入当前回归命令，也未为通过而回改多轮产品行为。其余边界不变：不把 D5 当作安全沙箱，不把缓存运行时检测当作热更新，真实执行轨迹仍留给 D6。

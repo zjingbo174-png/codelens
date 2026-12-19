@@ -1,6 +1,7 @@
 /* Day 5 验收测试：运行边界与一键恢复。
  * 使用隔离的 Electron 用户目录，真实启动本地 Node.js；覆盖空代码、输入/代码超限、
  * 输出截断、真实超时终止（含子进程）、停止按钮、切文档丢弃旧结果、并发上限与缺失运行时。
+ * 复核增补：恰好等于上限、非零退出且截断、UTF-8 四字节边界，以及“探测运行时期间取消”不生成空输出卡。
  */
 'use strict';
 
@@ -157,6 +158,7 @@ async function launchInstance(options) {
     delete env.Path;
     env.PATH = options.pathValue;
   }
+  if (options && options.envExtras) Object.assign(env, options.envExtras);
   const state = {
     child: null, cdp: null, userData, errors: [], consoleErrors: [], log: '', exit: null,
   };
@@ -210,6 +212,7 @@ async function main() {
   let state = null;
   let stage = 'boot';
   let missingState = null;
+  let slowProbeDir = null;
   const recordFailure = (err) => {
     console.error(`[FAIL:${stage}] ${err.message}`);
     const failedState = state || missingState;
@@ -228,6 +231,19 @@ async function main() {
     assert(info.limits && info.limits.timeoutMs === 8000 && info.limits.maxOutputBytes === 65536 &&
       info.limits.maxCodeChars === 200000 && info.limits.maxInputChars === 100000 && info.limits.maxActive === 3,
       `main limits contract wrong: ${JSON.stringify(info.limits)}`);
+
+    stage = 'limits-are-inclusive-at-exact-limit';
+    const maxCode = 'console.log("D5_CODE_MAX_OK");//'.padEnd(200000, 'x');
+    assert(maxCode.length === 200000, 'test setup: max code length');
+    const maxInput = 'i'.repeat(100000);
+    const exactLimits = await cdp.evaluate(`Promise.all([
+      window.api.runExecute({ language: 'javascript', code: ${JSON.stringify(maxCode)}, input: '' }),
+      window.api.runExecute({ language: 'javascript', code: 'process.stdin.resume();process.stdin.on("end",()=>console.log("D5_INPUT_MAX_OK"))', input: ${JSON.stringify(maxInput)} })
+    ]).then(rs => rs.map(r => ({ ok: r.ok, exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr })))`);
+    assert(exactLimits[0].ok && exactLimits[0].exitCode === 0 && exactLimits[0].stdout === 'D5_CODE_MAX_OK\n' && exactLimits[0].stderr === '',
+      `exactly 200000 code chars should be accepted: ${JSON.stringify(exactLimits[0])}`);
+    assert(exactLimits[1].ok && exactLimits[1].exitCode === 0 && exactLimits[1].stdout === 'D5_INPUT_MAX_OK\n' && exactLimits[1].stderr === '',
+      `exactly 100000 input chars should be accepted: ${JSON.stringify(exactLimits[1])}`);
 
     const waitDone = (label, timeout = 18000) => waitFor(async () => {
       const now = await cdp.evaluate(STATUS);
@@ -303,7 +319,11 @@ async function main() {
     await sleep(150);
 
     stage = 'oversized-code-and-input-rejected';
-    await setCode('a'.repeat(200001), 'javascript');
+    const rejectFlag = path.join(os.tmpdir(), `codelens-d5-rejected-${process.pid}-${Date.now()}.flag`);
+    const rejectPrefix = `require('fs').writeFileSync(${JSON.stringify(rejectFlag)}, 'EXECUTED');//`;
+    const rejectCode = rejectPrefix + 'x'.repeat(200001 - rejectPrefix.length);
+    assert(rejectCode.length === 200001, 'test setup: rejected code length');
+    await setCode(rejectCode, 'javascript');
     await clickRun();
     s = await waitFor(async () => {
       const now = await cdp.evaluate(UI);
@@ -311,6 +331,7 @@ async function main() {
     }, 4000, 'oversized code UI state');
     assert(s.stateText === '代码超过上限' && s.message.includes('代码共有 200001 个字符') && s.message.includes('超过 200000 字符上限') && s.message.includes('本次没有执行'), `oversized code explanation wrong: ${JSON.stringify({ state: s.state, text: s.stateText, message: s.message })}`);
     assert(s.resultsHidden && s.metaHidden && !s.emptyHidden && s.stopHidden, 'oversized code exposed a fake result');
+    assert(!fs.existsSync(rejectFlag), 'oversized code created a process side-effect before rejection');
     await waitDone('oversized code done');
 
     await setCode('console.log("D5_INPUT_LIMIT")', 'javascript');
@@ -342,6 +363,23 @@ async function main() {
     assert(boundary[1].ok && boundary[1].exitCode === 0 && boundary[1].length === 65536 && boundary[1].truncated === true, `64 KiB+1 boundary not truncated: ${JSON.stringify(boundary[1])}`);
     const utf8 = await cdp.evaluate(`window.api.runExecute({ language: 'javascript', code: 'process.stdout.write("汉".repeat(30000))', input: '' }).then(r => ({ ok: r.ok, length: r.stdout.length, bad: r.stdout.includes("\\uFFFD"), truncated: r.stdoutTruncated }))`);
     assert(utf8.ok && utf8.truncated && !utf8.bad && utf8.length > 21000 && utf8.length < 21846, `UTF-8 cut produced broken text: ${JSON.stringify(utf8)}`);
+    const utf8Four = await cdp.evaluate(`window.api.runExecute({ language: 'javascript', code: 'process.stdout.write("a"+"😀".repeat(20000))', input: '' }).then(r => ({ ok: r.ok, text: r.stdout, bad: r.stdout.includes("\\uFFFD"), truncated: r.stdoutTruncated }))`);
+    assert(utf8Four.ok && utf8Four.truncated && !utf8Four.bad && utf8Four.text === 'a' + '😀'.repeat(16383),
+      `4-byte UTF-8 boundary was cut incorrectly: ${JSON.stringify({ ok: utf8Four.ok, truncated: utf8Four.truncated, bad: utf8Four.bad, length: utf8Four.text.length })}`);
+    const mixedChannels = await cdp.evaluate(`window.api.runExecute({ language: 'javascript', code: 'process.stdout.write("a".repeat(65536));process.stderr.write("b".repeat(65537));process.exitCode=7', input: '' }).then(r => ({ ok: r.ok, exitCode: r.exitCode, outLength: r.stdout.length, errLength: r.stderr.length, outTruncated: r.stdoutTruncated, errTruncated: r.stderrTruncated }))`);
+    assert(mixedChannels.ok && mixedChannels.exitCode === 7 && mixedChannels.outLength === 65536 && mixedChannels.errLength === 65536 && mixedChannels.outTruncated === false && mixedChannels.errTruncated === true,
+      `per-channel truncation flags wrong on failing process: ${JSON.stringify(mixedChannels)}`);
+
+    stage = 'nonzero-truncated-is-an-error-not-a-warning';
+    await setCode('process.stdout.write("f".repeat(65537));process.exitCode=7', 'javascript');
+    out = await runAndWait('failing truncated output run');
+    s = out.ui;
+    assert(s.state === 'error', `nonzero exit with truncated output must keep failure terminal state: ${JSON.stringify({ state: s.state, stateText: s.stateText })}`);
+    assert(s.stateText.includes('失败') && s.stateText.includes('输出已截断') && s.stateText.includes('退出码 7'),
+      `nonzero truncated state text did not expose both failure and truncation: ${JSON.stringify(s.stateText)}`);
+    assert(!s.stdoutBadgeHidden && s.messageKind === 'error' && s.message.includes('只保留前面的内容') && s.message.includes('退出码 7'),
+      `nonzero truncated explanation did not keep both signals: ${JSON.stringify({ type: typeof s.message, messageKind: s.messageKind, message: s.message, outBadge: s.stdoutBadgeHidden })}`);
+    assert(!s.resultsHidden && s.stdout.length === 65536 && s.metaHidden === false, 'nonzero truncated output lost its partial result');
 
     stage = 'real-timeout-kills-process-tree';
     const timeoutCode = [
@@ -520,12 +558,62 @@ async function main() {
     assert(missingState.errors.length === 0, `missing-runtime page exceptions: ${missingState.errors.join(' | ')}`);
     assert(missingState.consoleErrors.length === 0, `missing-runtime console errors: ${missingState.consoleErrors.join(' | ')}`);
 
-    console.log(`[pass] Day 5 run boundaries: Node.js ${info.runtimes.javascript.version}; empty/oversize/truncated/timeout(kill tree ${pids.join(',')})/cancel/stale-result/3-concurrency/missing-Python preflight; timeout=${timeoutElapsed}ms cancel=${cancelElapsed}ms`);
+    stage = 'cancel-during-runtime-detection-has-no-fake-output';
+    await cleanupInstance(missingState);
+    missingState = null;
+    // 三个 Python 探测候选都存在，但对 --version 失去响应：在每次 3 秒探测超时
+    // 生效前点停止，主进程尚未创建任何执行进程。
+    slowProbeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codelens-d5-slow-python-'));
+    const fakePython = path.join(slowProbeDir, 'python.exe');
+    fs.copyFileSync(process.execPath, fakePython);
+    for (const alias of ['py.exe', 'python3.exe']) {
+      try { fs.linkSync(fakePython, path.join(slowProbeDir, alias)); }
+      catch { fs.copyFileSync(fakePython, path.join(slowProbeDir, alias)); }
+    }
+    const delayProbe = path.join(slowProbeDir, 'delay-version.js');
+    fs.writeFileSync(delayProbe, "if (process.argv.includes('--version')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 12000);\n", 'utf8');
+    missingState = await launchInstance({
+      pathValue: slowProbeDir + path.delimiter + systemPath,
+      envExtras: { NODE_OPTIONS: '--require ' + delayProbe },
+    });
+    const slowCdp = missingState.cdp;
+    await slowCdp.evaluate(`document.querySelector('#rightTabs .tab[data-tab="run"]').click()`);
+    await slowCdp.evaluate(`(() => {
+      const c = window.__codelens;
+      if (c.state.srcMode !== 'edit') document.getElementById('btnEdit').click();
+      const sel = document.getElementById('langSelect');
+      sel.value = 'python'; sel.dispatchEvent(new Event('change', { bubbles: true }));
+      const ta = document.getElementById('codeInput');
+      ta.value = 'print("D5_NEVER_STARTED")';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await slowCdp.evaluate(`document.getElementById('btnRunCode').click()`);
+    await waitFor(async () => (await slowCdp.evaluate(STATUS)).state === 'running', 3000, 'detection-pending run entered running state');
+    const beforeCancel = await slowCdp.evaluate(UI);
+    assert(!beforeCancel.stopHidden && beforeCancel.stopDisabled === false, 'stop was not available during runtime detection');
+    await slowCdp.evaluate(`document.getElementById('btnRunStop').click()`);
+    await waitFor(async () => (await slowCdp.evaluate(STATUS)).btnDisabled === false, 20000, 'prestart cancellation settled');
+    s = await slowCdp.evaluate(UI);
+    assert(s.state === 'cancelled' && s.stateText === '已停止运行', `prestart cancel terminal wrong: ${JSON.stringify({ state: s.state, stateText: s.stateText })}`);
+    assert(s.resultsHidden && s.metaHidden && s.emptyHidden, `prestart cancel exposed output cards/meta/empty placeholder: ${JSON.stringify({ resultsHidden: s.resultsHidden, metaHidden: s.metaHidden, emptyHidden: s.emptyHidden })}`);
+    assert(s.message.includes('运行已取消') && s.message.includes('本地进程尚未启动') && s.message.includes('没有可显示的输出') && s.messageKind === 'warn',
+      `prestart cancel explanation wrong: ${JSON.stringify({ messageKind: s.messageKind, message: s.message })}`);
+    assert(s.stopHidden && s.stdout === '' && s.meta === '' && s.messageHidden === false, 'prestart cancel left stale controls/output/meta');
+    await sleep(150);
+    assert(missingState.errors.length === 0, `prestart-cancel page exceptions: ${missingState.errors.join(' | ')}`);
+    assert(missingState.consoleErrors.length === 0, `prestart-cancel console errors: ${missingState.consoleErrors.join(' | ')}`);
+
+    console.log(`[pass] Day 5 run boundaries: Node.js ${info.runtimes.javascript.version}; inclusive limits/nonzero+truncated/UTF-8 boundary/prestart-cancel/empty/oversize/truncated/timeout(kill tree ${pids.join(',')})/cancel/stale-result/3-concurrency/missing-Python preflight; timeout=${timeoutElapsed}ms cancel=${cancelElapsed}ms`);
   } catch (err) {
     recordFailure(err);
   } finally {
     await cleanupInstance(state);
     await cleanupInstance(missingState);
+    if (slowProbeDir) {
+      for (let i = 0; i < 8; i++) {
+        try { fs.rmSync(slowProbeDir, { recursive: true, force: true }); break; } catch { await sleep(250); }
+      }
+    }
   }
 }
 

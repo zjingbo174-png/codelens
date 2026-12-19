@@ -1040,10 +1040,15 @@
     const success = exitCode === 0;
     const anyTruncated = channels.outTruncated || channels.errTruncated;
     if (anyTruncated) {
-      setRunStatus('warning', '运行' + (success ? '完成' : '结束') + ' · 输出已截断 · 退出码 ' + exitCode);
+      // 截断是输出质量问题，不能覆盖进程本身失败的事实：成功用警告，
+      // 非零退出仍保留红色失败终态，同时把截断和真实退出码一起说清楚。
+      setRunStatus(success ? 'warning' : 'error',
+        (success ? '运行完成' : '运行失败') + ' · 输出已截断 · 退出码 ' + exitCode);
       showRunMessage(
-        truncationSummary(channels, runLimits().maxOutputBytes) + '程序继续运行到结束，退出码 ' + exitCode + '。完整输出请写入文件或缩小输出量。',
-        'warn'
+        truncationSummary(channels, runLimits().maxOutputBytes) +
+        (success ? '程序继续运行到结束，退出码 0。' : '程序已结束但执行失败，退出码 ' + exitCode + '。') +
+        '完整输出请写入文件或缩小输出量。',
+        success ? 'warn' : 'error'
       );
     } else {
       setRunStatus(success ? 'success' : 'error', success ? '运行完成 · 退出码 0' : '运行结束 · 退出码 ' + exitCode);
@@ -1051,6 +1056,22 @@
   }
 
   function renderInterruptedRun(result, codeName) {
+    const started = !!(result && result.runtime &&
+      typeof result.stdout === 'string' && typeof result.stderr === 'string');
+    if (!started) {
+      // 用户可能在运行时检测期间就点停止，此时主进程从未创建子进程。
+      // 没有输出通道可展示，就不渲染两张空输出卡或空元数据，保留明确的取消终态。
+      hideRunFeedback();
+      if (runEl.empty) runEl.empty.hidden = true;
+      if (codeName === 'TIMEOUT') {
+        setRunStatus('timeout', '运行超时 · 进程未启动');
+        showRunMessage((result && result.message ? result.message : '运行超时。') + ' 本地进程尚未启动，没有可保留的输出。', 'warn');
+      } else {
+        setRunStatus('cancelled', '已停止运行');
+        showRunMessage((result && result.message ? result.message : '运行已取消。') + ' 本地进程尚未启动，没有可显示的输出。', 'warn');
+      }
+      return;
+    }
     const channels = renderRunOutputs(result);
     const limitBytes = runLimits().maxOutputBytes;
     const trunc = truncationSummary(channels, limitBytes);
