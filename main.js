@@ -21,39 +21,190 @@ let mainWindow = null;
 // user explicitly inserts text back into the editor and asks AI about it).
 // ---------------------------------------------------------------------------
 const LIBRARY_MAX_TEXT = 500000;
+const LIBRARY_VERSION = 2;
 function libraryFilePath() {
   return path.join(app.getPath('userData'), 'library.json');
 }
+function libraryQuarantinePath() {
+  return path.join(app.getPath('userData'), 'library.quarantine.json');
+}
 function emptyLibrary() {
-  return { version: 1, histories: [], snippets: [] };
+  return { version: LIBRARY_VERSION, histories: [], snippets: [] };
 }
-function readLibraryFile() {
-  try {
-    if (!fs.existsSync(libraryFilePath())) return emptyLibrary();
-    const parsed = JSON.parse(fs.readFileSync(libraryFilePath(), 'utf8'));
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('bad root');
-    return {
-      version: 1,
-      histories: Array.isArray(parsed.histories) ? parsed.histories : [],
-      snippets: Array.isArray(parsed.snippets) ? parsed.snippets : [],
-    };
-  } catch (err) {
-    // D14 will surface corrupt records with quarantine details. Keep this
-    // first read from destroying the only copy: start in memory, do not write
-    // until the user explicitly saves again.
-    return emptyLibrary();
-  }
-}
-function writeLibraryFile(data) {
-  const target = libraryFilePath();
+function writeJsonAtomic(target, data) {
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const tmp = target + '.' + process.pid + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
   fs.renameSync(tmp, target);
 }
+function writeLibraryFile(data) {
+  writeJsonAtomic(libraryFilePath(), data);
+}
+function finiteLibraryTime(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
 function libraryTitle(code) {
   const first = String(code || '').split(/\r?\n/).map((line) => line.trim()).find((line) => line && !/^(\/\/|#|\/\*|\*|--)/.test(line));
   return (first || '未命名代码').slice(0, 64);
+}
+function historyIdentityKey(record) {
+  return JSON.stringify([record.code, record.lang, record.level, record.target]);
+}
+function normalizeHistoryRecord(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+  const id = typeof item.id === 'string' ? item.id.trim() : '';
+  const code = typeof item.code === 'string' ? item.code : '';
+  const explanation = item.explanation && typeof item.explanation === 'object' && !Array.isArray(item.explanation) ? item.explanation : {};
+  const content = typeof explanation.content === 'string' ? explanation.content : '';
+  if (!id || id.length > 128 || !code.trim() || code.length > LIBRARY_MAX_TEXT) return null;
+  if (!content.trim() || content.length > LIBRARY_MAX_TEXT) return null;
+  const now = Date.now();
+  const updatedAt = finiteLibraryTime(item.updatedAt) || finiteLibraryTime(item.createdAt) || now;
+  const createdAt = finiteLibraryTime(item.createdAt) || updatedAt;
+  const pinned = item.pinned === true;
+  const lang = typeof item.lang === 'string' && item.lang.trim() ? item.lang.trim().slice(0, 32) : 'auto';
+  const level = typeof item.level === 'string' && item.level.trim() ? item.level.trim().slice(0, 32) : 'reader';
+  const target = typeof item.target === 'string' && item.target.trim() ? item.target.trim().slice(0, 128) : 'overall';
+  const targetLabel = typeof item.targetLabel === 'string' && item.targetLabel.trim()
+    ? item.targetLabel.trim().slice(0, 80) : (target === 'overall' ? '整体代码' : '模块片段');
+  return {
+    id,
+    title: typeof item.title === 'string' && item.title.trim() ? item.title.trim().slice(0, 120) : libraryTitle(code),
+    code,
+    lang,
+    level,
+    target,
+    targetLabel,
+    explanation: { content, ai: explanation.ai === true },
+    pinned,
+    pinnedAt: pinned ? (finiteLibraryTime(item.pinnedAt) || updatedAt) : null,
+    createdAt,
+    updatedAt,
+  };
+}
+function betterDuplicateHistory(a, b) {
+  if (a.pinned !== b.pinned) return a.pinned;
+  if (a.pinned && (a.pinnedAt || 0) !== (b.pinnedAt || 0)) return (a.pinnedAt || 0) > (b.pinnedAt || 0);
+  if (a.updatedAt !== b.updatedAt) return a.updatedAt > b.updatedAt;
+  if (a.createdAt !== b.createdAt) return a.createdAt > b.createdAt;
+  return a.id < b.id;
+}
+function mergeDuplicateHistory(a, b) {
+  const winner = betterDuplicateHistory(a, b) ? a : b;
+  const pinned = a.pinned || b.pinned;
+  return {
+    ...winner,
+    createdAt: Math.min(a.createdAt, b.createdAt),
+    updatedAt: Math.max(a.updatedAt, b.updatedAt),
+    pinned,
+    pinnedAt: pinned ? Math.max(a.pinnedAt || 0, b.pinnedAt || 0) : null,
+  };
+}
+function sortHistories(histories) {
+  return histories.slice().sort((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    if (a.pinned && (a.pinnedAt || 0) !== (b.pinnedAt || 0)) return (b.pinnedAt || 0) - (a.pinnedAt || 0);
+    return (b.updatedAt - a.updatedAt) || (b.createdAt - a.createdAt) || a.id.localeCompare(b.id);
+  });
+}
+function appendLibraryQuarantine(records) {
+  const target = libraryQuarantinePath();
+  let current = { version: 1, items: [] };
+  if (fs.existsSync(target)) {
+    try {
+      const old = JSON.parse(fs.readFileSync(target, 'utf8'));
+      if (!old || typeof old !== 'object' || Array.isArray(old) || !Array.isArray(old.items)) throw new Error('bad quarantine file');
+      current = { version: 1, items: old.items };
+    } catch (_) {
+      // Never overwrite even the quarantine of a previous damaged batch.
+      fs.renameSync(target, target.replace(/\.json$/, '.corrupt-' + new Date().toISOString().replace(/[:.]/g, '-') + '-' + process.pid + '.json'));
+    }
+  }
+  const now = Date.now();
+  records.forEach((record, index) => {
+    current.items.push({
+      id: 'q_' + now.toString(36) + '_' + index + '_' + crypto.randomBytes(3).toString('hex'),
+      quarantinedAt: now,
+      reason: '历史记录字段不完整或类型错误',
+      record: record === undefined ? null : record,
+    });
+  });
+  writeJsonAtomic(target, current);
+  return path.basename(target);
+}
+function quarantineWholeLibrary() {
+  const target = libraryFilePath();
+  const aside = path.join(path.dirname(target), 'library.corrupt-' + new Date().toISOString().replace(/[:.]/g, '-') + '-' + process.pid + '.json');
+  try {
+    fs.renameSync(target, aside);
+    return { ok: true, file: path.basename(aside) };
+  } catch (_) {
+    return { ok: false };
+  }
+}
+function readLibraryFile() {
+  const warnings = [];
+  const file = libraryFilePath();
+  if (!fs.existsSync(file)) return { data: emptyLibrary(), warnings, blocked: false };
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('bad root');
+    if (parsed.histories !== undefined && !Array.isArray(parsed.histories)) throw new Error('bad histories');
+  } catch (err) {
+    const moved = quarantineWholeLibrary();
+    if (!moved.ok) {
+      warnings.push({ kind: 'quarantine-failed' });
+      return { data: emptyLibrary(), warnings, blocked: true };
+    }
+    warnings.push({ kind: 'file-quarantined', file: moved.file });
+    return { data: emptyLibrary(), warnings, blocked: false };
+  }
+  const rawHistories = Array.isArray(parsed.histories) ? parsed.histories : [];
+  const invalid = [];
+  const valid = [];
+  const seenIds = new Set();
+  rawHistories.forEach((item) => {
+    const normalized = normalizeHistoryRecord(item);
+    if (!normalized || seenIds.has(normalized.id)) invalid.push(item);
+    else {
+      seenIds.add(normalized.id);
+      valid.push(normalized);
+    }
+  });
+  let blocked = false;
+  if (invalid.length) {
+    try {
+      const quarantineFile = appendLibraryQuarantine(invalid);
+      warnings.push({ kind: 'records-quarantined', count: invalid.length, file: quarantineFile });
+    } catch (_) {
+      blocked = true;
+      warnings.push({ kind: 'quarantine-failed', count: invalid.length });
+    }
+  }
+  const unique = new Map();
+  let mergedDuplicates = false;
+  valid.forEach((record) => {
+    const key = historyIdentityKey(record);
+    if (unique.has(key)) {
+      mergedDuplicates = true;
+      unique.set(key, mergeDuplicateHistory(unique.get(key), record));
+    } else unique.set(key, record);
+  });
+  const data = {
+    version: LIBRARY_VERSION,
+    histories: sortHistories(Array.from(unique.values())),
+    snippets: Array.isArray(parsed.snippets) ? parsed.snippets : [],
+  };
+  const needsRepair = invalid.length > 0 || mergedDuplicates || parsed.version !== LIBRARY_VERSION;
+  if (needsRepair && !blocked) {
+    try {
+      writeLibraryFile(data);
+    } catch (_) {
+      warnings.push({ kind: 'repair-write-failed' });
+    }
+  }
+  return { data, warnings, blocked };
 }
 function validateHistoryPayload(payload) {
   const p = payload && typeof payload === 'object' ? payload : {};
@@ -69,6 +220,8 @@ function validateHistoryPayload(payload) {
       lang: typeof p.lang === 'string' ? p.lang.slice(0, 32) : 'auto',
       level: typeof p.level === 'string' ? p.level.slice(0, 32) : 'reader',
       target: typeof p.target === 'string' ? p.target.slice(0, 128) : 'overall',
+      targetLabel: typeof p.targetLabel === 'string' && p.targetLabel.trim()
+        ? p.targetLabel.trim().slice(0, 80) : (p.target === 'overall' ? '整体代码' : '模块片段'),
       explanation: { content, ai: !!explanation.ai },
     },
   };
@@ -77,30 +230,85 @@ function libraryHistorySave(payload) {
   try {
     const checked = validateHistoryPayload(payload);
     if (checked.error) return { ok: false, error: checked.error };
-    const data = readLibraryFile();
+    const loaded = readLibraryFile();
+    if (loaded.blocked) return { ok: false, error: '损坏的历史数据尚未隔离，未写入新记录' };
+    const data = loaded.data;
     const now = Date.now();
-    const record = {
-      id: 'h_' + now.toString(36) + '_' + crypto.randomBytes(4).toString('hex'),
-      title: libraryTitle(checked.record.code),
-      ...checked.record,
-      createdAt: now,
-      updatedAt: now,
-    };
-    data.histories.unshift(record);
+    const key = historyIdentityKey(checked.record);
+    const existing = data.histories.find((item) => historyIdentityKey(item) === key);
+    let record;
+    if (existing) {
+      record = {
+        ...existing,
+        ...checked.record,
+        id: existing.id,
+        title: libraryTitle(checked.record.code),
+        createdAt: existing.createdAt,
+        updatedAt: Math.max(now, existing.updatedAt + 1),
+      };
+      data.histories = data.histories.filter((item) => item.id !== existing.id && historyIdentityKey(item) !== key);
+      data.histories.push(record);
+    } else {
+      record = {
+        id: 'h_' + now.toString(36) + '_' + crypto.randomBytes(4).toString('hex'),
+        title: libraryTitle(checked.record.code),
+        ...checked.record,
+        pinned: false,
+        pinnedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      data.histories.push(record);
+    }
+    data.histories = sortHistories(data.histories);
     writeLibraryFile(data);
-    return { ok: true, record };
+    return { ok: true, record, updated: !!existing, warnings: loaded.warnings };
   } catch (err) {
     return { ok: false, error: '本地保存失败，未写入历史记录' };
   }
 }
 function libraryHistoryList() {
   try {
-    const data = readLibraryFile();
+    const loaded = readLibraryFile();
+    const data = loaded.data;
     const histories = data.histories.filter((item) => item && typeof item.id === 'string' && typeof item.code === 'string'
       && item.explanation && typeof item.explanation.content === 'string');
-    return { ok: true, histories };
+    return { ok: true, histories, warnings: loaded.warnings };
   } catch (err) {
     return { ok: false, histories: [], error: '读取本地历史失败' };
+  }
+}
+function libraryHistorySetPinned(payload) {
+  try {
+    const id = payload && typeof payload.id === 'string' ? payload.id : '';
+    const pinned = !!(payload && payload.pinned);
+    const loaded = readLibraryFile();
+    if (loaded.blocked) return { ok: false, error: '损坏的历史数据尚未隔离，未修改置顶状态' };
+    const record = loaded.data.histories.find((item) => item.id === id);
+    if (!record) return { ok: false, error: '没有找到这条历史记录' };
+    if (record.pinned !== pinned) {
+      record.pinned = pinned;
+      record.pinnedAt = pinned ? Date.now() : null;
+      loaded.data.histories = sortHistories(loaded.data.histories);
+      writeLibraryFile(loaded.data);
+    }
+    return { ok: true, record, warnings: loaded.warnings };
+  } catch (_) {
+    return { ok: false, error: '本地保存失败，置顶状态未改变' };
+  }
+}
+function libraryHistoryDelete(payload) {
+  try {
+    const id = payload && typeof payload.id === 'string' ? payload.id : '';
+    const loaded = readLibraryFile();
+    if (loaded.blocked) return { ok: false, error: '损坏的历史数据尚未隔离，未删除记录' };
+    const before = loaded.data.histories.length;
+    loaded.data.histories = loaded.data.histories.filter((item) => item.id !== id);
+    if (loaded.data.histories.length === before) return { ok: false, error: '没有找到这条历史记录' };
+    writeLibraryFile(loaded.data);
+    return { ok: true, id, warnings: loaded.warnings };
+  } catch (_) {
+    return { ok: false, error: '本地删除失败，历史记录未改变' };
   }
 }
 
@@ -1372,6 +1580,8 @@ ipcMain.handle('trace:javascript', async (_evt, payload) => runJavaScriptTrace(p
 ipcMain.handle('test:run', async (_evt, payload) => runLocalTests(payload));
 ipcMain.handle('library:history:list', () => libraryHistoryList());
 ipcMain.handle('library:history:save', (_evt, payload) => libraryHistorySave(payload));
+ipcMain.handle('library:history:pin', (_evt, payload) => libraryHistorySetPinned(payload));
+ipcMain.handle('library:history:delete', (_evt, payload) => libraryHistoryDelete(payload));
 
 ipcMain.handle('config:get', () => publicConfig());
 

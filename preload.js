@@ -27,4 +27,6 @@ contextBridge.exposeInMainWorld('api', {
   runLocalTests: (payload) => ipcRenderer.invoke('test:run', payload),
   libraryHistoryList: () => ipcRenderer.invoke('library:history:list'),
   libraryHistorySave: (payload) => ipcRenderer.invoke('library:history:save', payload),
+  libraryHistoryPin: (id, pinned) => ipcRenderer.invoke('library:history:pin', { id, pinned }),
+  libraryHistoryDelete: (id) => ipcRenderer.invoke('library:history:delete', { id }),
 });

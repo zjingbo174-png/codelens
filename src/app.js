@@ -937,6 +937,8 @@ public class BinarySearch {
       lang: state.lang,
       level: state.level,
       target: state.explain.target,
+      targetLabel: state.explain.target === 'overall' ? '整体代码'
+        : (moduleLabel(state.analysis.modules.find((m) => m.id === state.explain.target)) || '模块片段'),
       ai: false,
       content: '',
     };
