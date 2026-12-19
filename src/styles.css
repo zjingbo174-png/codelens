@@ -1200,6 +1200,143 @@ button.fold-toggle:hover, button.fold-toggle:focus-visible { color: var(--accent
 @keyframes toastIn { from { opacity: 0; transform: translateX(14px); } to { opacity: 1; transform: none; } }
 @keyframes toastOut { to { opacity: 0; transform: translateX(14px); } }
 
+/* D31: display and accessibility preferences are presentation-only. */
+.display-box { margin-top: 12px; }
+.display-font-select {
+  margin-left: 7px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+/* High contrast: opaque surfaces, strong ink/borders and an explicit action colour. */
+:root[data-theme="dark"][data-contrast="high"] {
+  --bg: #000000;
+  --panel: #000000;
+  --panel-solid: #000000;
+  --panel-2: #080808;
+  --panel-3: #121212;
+  --line: #ffffff;
+  --line-soft: #b8b8b8;
+  --text: #ffffff;
+  --text-2: #ffffff;
+  --muted: #e8e8e8;
+  --faint: #cccccc;
+  --accent: #66ddff;
+  --accent-2: #66ddff;
+  --accent-3: #f0b8ff;
+  --accent-soft: #002b3a;
+  --accent-softer: #001923;
+  --green: #67ffa3;
+  --amber: #ffe066;
+  --red: #ff9c9c;
+  --code-bg: #000000;
+  --shadow: none;
+  --shadow-sm: none;
+  --grid-line: transparent;
+  --scroll: #ffffff;
+  --hc-action: #ffe65c;
+  --hc-on-action: #000000;
+  --hc-focus: #66ddff;
+}
+
+:root[data-theme="light"][data-contrast="high"] {
+  --bg: #ffffff;
+  --panel: #ffffff;
+  --panel-solid: #ffffff;
+  --panel-2: #ffffff;
+  --panel-3: #f2f2f2;
+  --line: #000000;
+  --line-soft: #555555;
+  --text: #000000;
+  --text-2: #000000;
+  --muted: #1a1a1a;
+  --faint: #303030;
+  --accent: #003d99;
+  --accent-2: #004b87;
+  --accent-3: #5b1a99;
+  --accent-soft: #dbeafe;
+  --accent-softer: #eef4ff;
+  --green: #005b2e;
+  --amber: #7a4a00;
+  --red: #9b001f;
+  --code-bg: #ffffff;
+  --shadow: none;
+  --shadow-sm: none;
+  --grid-line: transparent;
+  --scroll: #222222;
+  --hc-action: #003d99;
+  --hc-on-action: #ffffff;
+  --hc-focus: #0066cc;
+}
+
+:root[data-contrast="high"] body { background: var(--bg) !important; color: var(--text) !important; }
+:root[data-contrast="high"] body::before,
+:root[data-contrast="high"] body::after { display: none !important; }
+:root[data-contrast="high"] .panel,
+:root[data-contrast="high"] .modal,
+:root[data-contrast="high"] .toast,
+:root[data-contrast="high"] .summary-card,
+:root[data-contrast="high"] .run-hero,
+:root[data-contrast="high"] .run-input-card,
+:root[data-contrast="high"] .run-output-card,
+:root[data-contrast="high"] .explain-step,
+:root[data-contrast="high"] .step-qa,
+:root[data-contrast="high"] .explain-prefs,
+:root[data-contrast="high"] .usage-box,
+:root[data-contrast="high"] .preset-box,
+:root[data-contrast="high"] .update-box,
+:root[data-contrast="high"] .test-summary,
+:root[data-contrast="high"] .test-coverage-card {
+  background: var(--panel-solid) !important;
+  border-color: var(--line) !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+:root[data-contrast="high"] input,
+:root[data-contrast="high"] select,
+:root[data-contrast="high"] textarea,
+:root[data-contrast="high"] button { border-color: var(--line) !important; }
+:root[data-contrast="high"] input,
+:root[data-contrast="high"] select,
+:root[data-contrast="high"] textarea { background: var(--panel-solid) !important; color: var(--text) !important; }
+:root[data-contrast="high"] .btn.primary,
+:root[data-contrast="high"] .btn.accent,
+:root[data-contrast="high"] .step-qa-send {
+  background: var(--hc-action) !important;
+  background-image: none !important;
+  color: var(--hc-on-action) !important;
+  border: 2px solid var(--hc-action) !important;
+  box-shadow: none !important;
+}
+:root[data-contrast="high"] .tab.active,
+:root[data-contrast="high"] .src-tab.active {
+  background: var(--hc-action) !important;
+  color: var(--hc-on-action) !important;
+  outline: 2px solid var(--hc-action);
+  outline-offset: 1px;
+}
+:root[data-contrast="high"] :focus-visible { outline: 3px solid var(--hc-focus) !important; outline-offset: 3px !important; }
+:root[data-contrast="high"] .hljs-comment,
+:root[data-contrast="high"] .hljs-quote { color: var(--faint) !important; }
+
+/* Reduced motion: no animation loops, decorative transitions or smooth programmatic scrolls. */
+:root[data-motion="reduced"] *,
+:root[data-motion="reduced"] *::before,
+:root[data-motion="reduced"] *::after {
+  animation-duration: 0.001ms !important;
+  animation-delay: 0s !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  transition-delay: 0s !important;
+  scroll-behavior: auto !important;
+}
+
 @media (max-width: 1250px) {
   .brand { min-width: 190px; }
   .brand-sub { display: none; }

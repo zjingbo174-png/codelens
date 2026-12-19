@@ -478,10 +478,10 @@
 </div>
 
 <div class="modal-backdrop" id="settingsModal" hidden>
-  <div class="modal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
     <div class="modal-head">
       <div>
-        <h2>设置</h2>
+        <h2 id="settingsTitle">设置</h2>
         <p>接入任意 OpenAI 兼容接口（DeepSeek / OpenAI / 本地模型）。密钥只保存在本机。</p>
       </div>
       <button class="icon-btn" id="btnSettingsClose">✕</button>
@@ -538,6 +538,24 @@
         <label class="field-hint explain-pref-custom-label" for="prefCustom">自定义要求（可选，最多 160 字，只作为表达偏好）</label>
         <input id="prefCustom" class="input" type="text" maxlength="160" placeholder="例如：多用生活类比；每个函数先给一句用途" autocomplete="off" />
         <span class="field-hint" id="explainPrefsHint">保存设置时一并保存；下一次 AI 讲解会带上所选偏好。</span>
+      </div>
+      <div class="usage-box display-box" id="displayPrefs">
+        <div class="explain-prefs-head">
+          <strong>显示与无障碍</strong>
+          <span>立即应用到整个界面并保存在本机；只改变呈现，不改动代码、讲解或运行结果。</span>
+        </div>
+        <div class="explain-pref-chips" role="group" aria-label="显示与无障碍偏好">
+          <label class="pref-chip"><input type="checkbox" id="prefContrast" />高对比度</label>
+          <label class="pref-chip"><input type="checkbox" id="prefReducedMotion" />减少动效</label>
+          <label class="pref-chip" for="prefUiFont">界面字号
+            <select id="prefUiFont" class="display-font-select" aria-label="界面字号">
+              <option value="1">标准 100%</option>
+              <option value="1.1">较大 110%</option>
+              <option value="1.2">特大 120%</option>
+            </select>
+          </label>
+        </div>
+        <span class="field-hint true" id="displayPrefsHint" role="status" aria-live="polite">高对比度：关 · 减少动效：关 · 界面字号：标准 100%</span>
       </div>
       <div class="usage-box" id="usageBox">
         <div class="explain-prefs-head">

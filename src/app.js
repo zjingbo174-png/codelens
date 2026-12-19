@@ -19,6 +19,7 @@
     theme: 'codelens.theme.v1',
     level: 'codelens.level.v1',
     explainPrefs: 'codelens.explainPrefs.v1',
+    displayPrefs: 'codelens.display-prefs.v1',
   };
 
   const SAMPLES = [
@@ -139,6 +140,21 @@ public class BinarySearch {
   let explainPaintTimer = null;
   const EDITOR_PREFS_KEY = 'codelens.editor-prefs.v1';
   let editorPrefs = { fontSize: 13.5, wrap: false };
+  // D31: presentation-only accessibility choices. They never enter code/AI/runtime inputs.
+  let displayPrefs = { highContrast: false, reducedMotion: false, uiScale: 1 };
+  let settingsReturnFocus = null;
+  // Honor reduced motion for every smooth scroll in the app, including the v2 modules.
+  if (!Element.prototype.__codelensMotionAware) {
+    const nativeScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (options) {
+      if (document.documentElement.getAttribute('data-motion') === 'reduced' && options && typeof options === 'object') {
+        const next = Object.assign({}, options, { behavior: 'auto' });
+        return nativeScrollIntoView.call(this, next);
+      }
+      return nativeScrollIntoView.call(this, options);
+    };
+    Element.prototype.__codelensMotionAware = true;
+  }
   // D24/D25: OCR injection seam and per-image source elements are renderer-local only.
   let ocrTransport = null;
   let ocrDrag = null;
@@ -174,6 +190,7 @@ public class BinarySearch {
       'dbgStepCode', 'dbgVars', 'dbgOutput', 'dbgTimeline', 'dbgResult', 'debugDot',
       'settingsModal', 'btnSettingsClose', 'btnSettingsCancel', 'btnSettingsSave',
       'explainPrefs', 'prefExamples', 'prefPlain', 'prefUsage', 'prefKeypoints', 'prefBrief', 'prefCustom', 'explainPrefsHint',
+      'displayPrefs', 'prefContrast', 'prefReducedMotion', 'prefUiFont', 'displayPrefsHint',
       'usageBox', 'priceInput', 'priceOutput', 'usageSummary', 'usageDetail', 'btnUsageReset',
       'diagnosticBox', 'diagSummary', 'diagDetail', 'diagStatus', 'btnDiagRefresh', 'btnDiagOpenLogs', 'btnDiagExport',
       'updateBox', 'updateSummary', 'updateNotes', 'updateStatus', 'updateConfirm', 'btnUpdateCheck', 'btnUpdateDownload', 'btnUpdateInstall', 'btnUpdateConfirm', 'btnUpdateCancel',
@@ -236,6 +253,42 @@ public class BinarySearch {
   function applyTheme(theme) {
     document.documentElement.setAttribute('data-theme', theme === 'light' ? 'light' : 'dark');
     localStorage.setItem(LS.theme, theme === 'light' ? 'light' : 'dark');
+  }
+
+  function normalizeDisplayPrefs(raw) {
+    const scale = Number(raw && raw.uiScale);
+    return {
+      highContrast: !!(raw && raw.highContrast === true),
+      reducedMotion: !!(raw && raw.reducedMotion === true),
+      uiScale: [1, 1.1, 1.2].includes(scale) ? scale : 1,
+    };
+  }
+
+  function displayFontLabel(scale) {
+    return scale === 1.2 ? '特大 120%' : scale === 1.1 ? '较大 110%' : '标准 100%';
+  }
+
+  function applyDisplayPrefs(next, persist) {
+    displayPrefs = normalizeDisplayPrefs(next);
+    const root = document.documentElement;
+    if (displayPrefs.highContrast) root.setAttribute('data-contrast', 'high');
+    else root.removeAttribute('data-contrast');
+    if (displayPrefs.reducedMotion) root.setAttribute('data-motion', 'reduced');
+    else root.removeAttribute('data-motion');
+    document.body.style.zoom = displayPrefs.uiScale === 1 ? '' : String(displayPrefs.uiScale);
+    if (dom.prefContrast) dom.prefContrast.checked = displayPrefs.highContrast;
+    if (dom.prefReducedMotion) dom.prefReducedMotion.checked = displayPrefs.reducedMotion;
+    if (dom.prefUiFont) dom.prefUiFont.value = String(displayPrefs.uiScale);
+    if (dom.displayPrefsHint) {
+      dom.displayPrefsHint.textContent = `高对比度：${displayPrefs.highContrast ? '开' : '关'} · 减少动效：${displayPrefs.reducedMotion ? '开' : '关'} · 界面字号：${displayFontLabel(displayPrefs.uiScale)}`;
+    }
+    if (persist) {
+      try { localStorage.setItem(LS.displayPrefs, JSON.stringify(displayPrefs)); } catch { /* this session still applies */ }
+    }
+  }
+
+  function updateDisplayPrefs(patch) {
+    applyDisplayPrefs(Object.assign({}, displayPrefs, patch), true);
   }
 
   function normalizeCode(code) {
@@ -2829,6 +2882,7 @@ public class BinarySearch {
   }
 
   async function openSettings() {
+    if (dom.settingsModal.hidden) settingsReturnFocus = document.activeElement;
     renderPresetOptions();
     dom.presetName.value = '';
     dom.presetHint.textContent = '切换会立即启用所选预设；失败不会改动当前可用配置。';
@@ -2855,6 +2909,7 @@ public class BinarySearch {
     dom.prefKeypoints.checked = prefs.keypoints;
     dom.prefBrief.checked = prefs.brief;
     dom.prefCustom.value = prefs.custom;
+    applyDisplayPrefs(displayPrefs, false);
     const pricing = state.config.pricing || {};
     dom.priceInput.value = pricing.inputPerMillion == null ? '' : String(pricing.inputPerMillion);
     dom.priceOutput.value = pricing.outputPerMillion == null ? '' : String(pricing.outputPerMillion);
@@ -2981,7 +3036,11 @@ public class BinarySearch {
   }
 
   function closeSettings() {
+    if (dom.settingsModal.hidden) return;
     dom.settingsModal.hidden = true;
+    const target = settingsReturnFocus && document.contains(settingsReturnFocus) ? settingsReturnFocus : dom.btnSettings;
+    settingsReturnFocus = null;
+    if (target && typeof target.focus === 'function') target.focus({ preventScroll: true });
   }
 
   async function saveSettings() {
@@ -3297,10 +3356,32 @@ public class BinarySearch {
   // -------------------------------------------------------------------------
   // 标签页
   // -------------------------------------------------------------------------
+  function syncTabAccessibility(tab) {
+    dom.rightTabs.setAttribute('role', 'tablist');
+    dom.rightTabs.setAttribute('aria-label', '功能面板');
+    const tabs = $$('.tab', dom.rightTabs).filter((b) => b.dataset.tab && !b.hidden);
+    tabs.forEach((b) => {
+      const active = b.dataset.tab === tab;
+      if (!b.id) b.id = 'rightTab-' + b.dataset.tab;
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', active ? 'true' : 'false');
+      b.setAttribute('aria-controls', 'tab-' + b.dataset.tab);
+      b.tabIndex = active ? 0 : -1;
+    });
+    $$('.tab-page').forEach((p) => {
+      const active = p.id === 'tab-' + tab;
+      p.setAttribute('role', 'tabpanel');
+      p.setAttribute('aria-hidden', active ? 'false' : 'true');
+      const owner = tabs.find((b) => 'tab-' + b.dataset.tab === p.id);
+      if (owner) p.setAttribute('aria-labelledby', owner.id);
+    });
+  }
+
   function setTab(tab) {
     state.activeTab = tab;
     $$('.tab', dom.rightTabs).forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
     $$('.tab-page').forEach((p) => p.classList.toggle('active', p.id === 'tab-' + tab));
+    syncTabAccessibility(tab);
     if (tab !== 'debug') pauseDebug();
     const body = $('.tab-body');
     if (body) body.scrollTop = 0;
@@ -3569,6 +3650,21 @@ public class BinarySearch {
       if (btn.dataset.tab === 'debug') renderDebug();
     });
 
+    dom.rightTabs.addEventListener('keydown', (e) => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+      const tabs = $$('.tab', dom.rightTabs).filter((b) => b.dataset.tab && !b.hidden && b.getClientRects().length > 0);
+      const current = tabs.indexOf(document.activeElement);
+      if (current < 0 || !tabs.length) return;
+      let next = current;
+      if (e.key === 'ArrowRight') next = (current + 1) % tabs.length;
+      else if (e.key === 'ArrowLeft') next = (current - 1 + tabs.length) % tabs.length;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = tabs.length - 1;
+      e.preventDefault();
+      tabs[next].focus();
+      tabs[next].click();
+    });
+
     dom.fnStrip.addEventListener('click', (e) => {
       const chip = e.target.closest('[data-id]');
       if (!chip) return;
@@ -3711,6 +3807,16 @@ public class BinarySearch {
       }
     });
     dom.settingsModal.addEventListener('click', (e) => { if (e.target === dom.settingsModal) closeSettings(); });
+    dom.settingsModal.addEventListener('keydown', (e) => {
+      if (e.key !== 'Tab' || dom.settingsModal.hidden) return;
+      const focusable = $$('button, input, select, textarea, [tabindex]', dom.settingsModal)
+        .filter((el) => !el.disabled && !el.hidden && el.tabIndex >= 0 && el.getClientRects().length > 0 && !(el.offsetParent === null));
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    });
     dom.linkGithub.addEventListener('click', (e) => {
       e.preventDefault();
       window.api.openExternal('https://github.com/zjingbo174-png/codelens');
@@ -3720,6 +3826,10 @@ public class BinarySearch {
       const now = document.documentElement.getAttribute('data-theme');
       applyTheme(now === 'dark' ? 'light' : 'dark');
     });
+
+    dom.prefContrast.addEventListener('change', () => updateDisplayPrefs({ highContrast: dom.prefContrast.checked }));
+    dom.prefReducedMotion.addEventListener('change', () => updateDisplayPrefs({ reducedMotion: dom.prefReducedMotion.checked }));
+    dom.prefUiFont.addEventListener('change', () => updateDisplayPrefs({ uiScale: Number(dom.prefUiFont.value) }));
 
     document.addEventListener('keydown', (e) => {
       if (!dom.settingsModal.hidden) {
@@ -3799,6 +3909,9 @@ public class BinarySearch {
 
     const theme = localStorage.getItem(LS.theme) || 'dark';
     applyTheme(theme);
+    let savedDisplay = null;
+    try { savedDisplay = JSON.parse(localStorage.getItem(LS.displayPrefs) || 'null'); } catch { savedDisplay = null; }
+    applyDisplayPrefs(savedDisplay, false);
     const savedLevel = localStorage.getItem(LS.level);
     if (savedLevel && AI.LEVELS[savedLevel]) state.level = savedLevel;
     try { state.explainPrefs = AI.normalizeExplainPrefs(JSON.parse(localStorage.getItem(LS.explainPrefs) || 'null')); } catch { state.explainPrefs = AI.normalizeExplainPrefs(null); }
@@ -3880,6 +3993,7 @@ public class BinarySearch {
       hasUnsavedWork,
     };
     if (window.CodeLensV2 && window.CodeLensV2.init) window.CodeLensV2.init(window.CodeLensHost);
+    syncTabAccessibility(state.activeTab);
   }
 
   window.addEventListener('error', (e) => {
