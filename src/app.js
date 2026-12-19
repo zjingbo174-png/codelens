@@ -2093,6 +2093,8 @@ public class BinarySearch {
       renderExplain,
       renderExplainMeta,
       showCodeView,
+      AI,
+      cleanErr,
     };
     if (window.CodeLensV2 && window.CodeLensV2.init) window.CodeLensV2.init(window.CodeLensHost);
   }

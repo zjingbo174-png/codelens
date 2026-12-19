@@ -1093,3 +1093,70 @@ a:hover { text-decoration: underline; }
 .explain-step.collapsed { opacity: 0.78; }
 .explain-step.collapsed > .step-title { font-size: 12px; font-weight: 600; color: var(--muted); }
 .explain-step.collapsed > .step-title::after { content: " …（已折叠）"; color: var(--faint); font-size: 10px; }
+
+/* v2 Day 2 · 当前步骤的单步问答（回答仅驻留在当前步骤面板内） */
+.step-qa {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px 11px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--panel-2);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.65;
+  cursor: default;
+}
+.step-qa [hidden] { display: none !important; }
+.step-qa-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.step-qa-title { font-size: 11.5px; font-weight: 650; color: var(--text); }
+.step-qa-badge {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 1.55;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.step-qa[data-source="ai"] .step-qa-badge { color: var(--accent-2); border-color: rgba(34, 211, 238, 0.28); background: rgba(34, 211, 238, 0.06); }
+.step-qa[data-source="local"] .step-qa-badge { color: var(--green); border-color: rgba(52, 211, 153, 0.28); background: rgba(52, 211, 153, 0.06); }
+.step-qa[data-state="error"] .step-qa-badge { color: var(--red); border-color: rgba(251, 113, 133, 0.3); background: rgba(251, 113, 133, 0.07); }
+.step-qa[data-state="stopped"] .step-qa-badge { color: var(--amber); border-color: rgba(251, 191, 36, 0.28); background: rgba(251, 191, 36, 0.06); }
+.step-qa-form { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.step-qa-input {
+  flex: 1 1 150px;
+  min-width: 0;
+  height: 31px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel-3);
+  color: var(--text);
+  font: inherit;
+  outline: none;
+}
+.step-qa-input::placeholder { color: var(--faint); }
+.step-qa-input:focus { border-color: var(--accent-2); box-shadow: 0 0 0 2px var(--accent-soft); }
+.step-qa-input:read-only { opacity: 0.72; }
+.step-qa .step-qa-send { flex: 0 0 auto; height: 31px; }
+.step-qa .step-qa-send:disabled { opacity: 0.55; cursor: default; transform: none; }
+.step-qa .step-qa-stop { flex: 0 0 auto; height: 31px; color: var(--amber); border-color: rgba(251, 191, 36, 0.3); }
+.step-qa-hint { font-size: 10.5px; line-height: 1.55; color: var(--faint); }
+.step-qa-answer {
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--accent-softer);
+  color: var(--text-2);
+  line-height: 1.72;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.step-qa[data-source="ai"] .step-qa-answer { border-left: 2px solid var(--accent-2); }
+.step-qa[data-source="local"] .step-qa-answer { border-left: 2px solid var(--green); }
+.step-qa-error { font-size: 11.5px; line-height: 1.6; color: var(--red); overflow-wrap: anywhere; }
