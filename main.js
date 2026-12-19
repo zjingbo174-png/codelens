@@ -2293,7 +2293,13 @@ async function readClipboardImage() {
   return { dataUrl: '', source: 'none' };
 }
 
-ipcMain.handle('clipboard:read-image', async () => readClipboardImage());
+  ipcMain.handle('clipboard:read-image', async () => readClipboardImage());
+  ipcMain.handle('clipboard:write-text', (_event, text) => {
+    // Only text explicitly selected by the user in the editor is sent here.
+    if (typeof text !== 'string' || text.length > 2 * 1024 * 1024) return { ok: false, error: '选区文本无效或过大' };
+    clipboard.writeText(text);
+    return { ok: true, chars: text.length, lines: text.split('\n').length };
+  });
 
 ipcMain.handle('clipboard:formats', () => {
   try {

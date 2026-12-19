@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('api', {
   ocr: (dataUrl) => ipcRenderer.invoke('ocr:recognize', dataUrl),
   warmOcr: () => ipcRenderer.invoke('ocr:warm'),
   readClipboardImage: () => ipcRenderer.invoke('clipboard:read-image'),
+  copyText: (text) => ipcRenderer.invoke('clipboard:write-text', text),
   saveFile: (payload) => ipcRenderer.invoke('file:save', payload),
   openExternal: (url) => ipcRenderer.invoke('shell:open', url),
   appInfo: () => ipcRenderer.invoke('app:info'),

@@ -140,6 +140,7 @@ public class BinarySearch {
       'btnTheme', 'btnSettings', 'btnSample', 'btnEdit', 'btnClear', 'srcTabs', 'fnStrip',
       'editorTools', 'editorWrapMeasure', 'findInput', 'findCount', 'btnFindPrev', 'btnFindNext', 'btnFindClose',
       'btnWrap', 'btnFontDown', 'btnFontUp', 'fontValue',
+      'editorOps', 'selectionInfo', 'btnCopySelection', 'btnIndentSelection', 'btnOutdentSelection',
       'editorView', 'imageView', 'codeView', 'codeScroll', 'codeLines', 'codeInput',
       'editorGutter', 'editorHighlight', 'btnAnalyze', 'footMeta',
       'dropZone', 'fileInput', 'btnPickImage', 'btnPasteImage', 'ocrResult', 'ocrText',
@@ -410,6 +411,119 @@ public class BinarySearch {
     refreshFindCount(target);
   }
 
+  // D23: selection operations reason about whole logical lines in the textarea value.
+  // Line numbers are rendered by a separate element and therefore never enter copied text.
+  const EDITOR_INDENT = '    ';
+
+  function editorLineBlock(value, start, end) {
+    const blockStart = value.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+    // A selection ending at column zero of the next line does not include that line.
+    const effectiveEnd = end > start && value[end - 1] === '\n' ? end - 1 : end;
+    const foundEnd = value.indexOf('\n', effectiveEnd);
+    return { blockStart, blockEnd: foundEnd < 0 ? value.length : foundEnd };
+  }
+
+  function refreshEditorSelectionInfo() {
+    if (!dom.selectionInfo || !dom.btnCopySelection) return;
+    const value = dom.codeInput.value;
+    const start = Math.max(0, Math.min(value.length, dom.codeInput.selectionStart || 0));
+    const end = Math.max(start, Math.min(value.length, dom.codeInput.selectionEnd || start));
+    dom.btnCopySelection.disabled = end <= start;
+    if (end <= start) {
+      const before = value.slice(0, start);
+      const line = before.split('\n').length;
+      const col = start - before.lastIndexOf('\n');
+      dom.selectionInfo.textContent = `光标：第 ${line} 行，第 ${col} 列 · 没有选区`;
+      return;
+    }
+    const block = editorLineBlock(value, start, end);
+    const lines = value.slice(block.blockStart, block.blockEnd).split('\n').length;
+    dom.selectionInfo.textContent = `已选 ${lines} 行 · ${end - start} 个字符（不含行号）`;
+  }
+
+  function replaceEditorRange(start, end, text, selStart, selEnd) {
+    const input = dom.codeInput;
+    input.focus();
+    input.setSelectionRange(start, end);
+    let sawInput = false;
+    const markInput = () => { sawInput = true; };
+    input.addEventListener('input', markInput, { once: true });
+    let ok = false;
+    try { ok = document.execCommand('insertText', false, text); } catch (_) { ok = false; }
+    input.removeEventListener('input', markInput);
+    if (!ok) {
+      // Keep the operation usable when the browser blocks native editing commands.
+      input.setRangeText(text, start, end, 'end');
+      sawInput = false;
+    }
+    if (!sawInput) input.dispatchEvent(new Event('input', { bubbles: true }));
+    const max = input.value.length;
+    input.setSelectionRange(Math.max(0, Math.min(max, selStart)), Math.max(0, Math.min(max, selEnd)));
+    refreshEditorSelectionInfo();
+    return ok;
+  }
+
+  function changeEditorIndent(outdent) {
+    if (state.srcMode !== 'edit' || dom.editorView.hidden) return;
+    const input = dom.codeInput;
+    const value = input.value;
+    const start = Math.max(0, Math.min(value.length, input.selectionStart || 0));
+    const end = Math.max(start, Math.min(value.length, input.selectionEnd || start));
+    if (!outdent && start === end) {
+      replaceEditorRange(start, end, EDITOR_INDENT, start + EDITOR_INDENT.length, start + EDITOR_INDENT.length);
+      return;
+    }
+    const block = editorLineBlock(value, start, end);
+    const rawLines = value.slice(block.blockStart, block.blockEnd).split('\n');
+    const removed = [];
+    const lines = rawLines.map((line) => {
+      if (!outdent) return EDITOR_INDENT + line;
+      const hit = line.match(/^(?: {1,4}|\t)/);
+      const count = hit ? hit[0].length : 0;
+      removed.push(count);
+      return line.slice(count);
+    });
+    const replacement = lines.join('\n');
+    if (replacement === rawLines.join('\n')) {
+      refreshEditorSelectionInfo();
+      return;
+    }
+    if (!outdent) {
+      const added = EDITOR_INDENT.length * lines.length;
+      replaceEditorRange(block.blockStart, block.blockEnd, replacement, start + EDITOR_INDENT.length, end + added);
+    } else {
+      const total = removed.reduce((sum, n) => sum + n, 0);
+      replaceEditorRange(block.blockStart, block.blockEnd, replacement, Math.max(block.blockStart, start - removed[0]), end - total);
+    }
+  }
+
+  async function copyEditorSelection() {
+    const value = dom.codeInput.value;
+    const start = Math.max(0, Math.min(value.length, dom.codeInput.selectionStart || 0));
+    const end = Math.max(start, Math.min(value.length, dom.codeInput.selectionEnd || start));
+    if (end <= start) {
+      toast('先在编辑器里选中要复制的代码', 'warn', 2200);
+      return;
+    }
+    const text = value.slice(start, end);
+    try {
+      let copied = false;
+      if (window.api && typeof window.api.copyText === 'function') {
+        const result = await window.api.copyText(text);
+        copied = !!(result && result.ok);
+      } else if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+      if (!copied) throw new Error('剪贴板不可用');
+      const block = editorLineBlock(value, start, end);
+      const lines = value.slice(block.blockStart, block.blockEnd).split('\n').length;
+      toast(`已复制 ${lines} 行，共 ${text.length} 个字符（不含行号）`, 'ok', 2000);
+    } catch (err) {
+      toast('复制失败：' + cleanErr(err), 'err', 3000);
+    }
+  }
+
   async function bindEditorComfort() {
     editorPrefs = loadEditorPrefs();
     applyEditorPrefs();
@@ -423,6 +537,12 @@ public class BinarySearch {
     dom.btnFindNext.addEventListener('click', () => moveEditorFind(1));
     dom.btnFindPrev.addEventListener('click', () => moveEditorFind(-1));
     dom.btnFindClose.addEventListener('click', closeEditorFind);
+    dom.btnCopySelection.addEventListener('click', copyEditorSelection);
+    dom.btnIndentSelection.addEventListener('click', () => changeEditorIndent(false));
+    dom.btnOutdentSelection.addEventListener('click', () => changeEditorIndent(true));
+    ['input', 'keyup', 'mouseup', 'focus', 'select'].forEach((name) => dom.codeInput.addEventListener(name, refreshEditorSelectionInfo));
+    document.addEventListener('selectionchange', () => { if (document.activeElement === dom.codeInput) refreshEditorSelectionInfo(); });
+    refreshEditorSelectionInfo();
     dom.findInput.addEventListener('input', () => refreshFindCount(-1));
     dom.findInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); moveEditorFind(e.shiftKey ? -1 : 1); }
@@ -2348,11 +2468,13 @@ public class BinarySearch {
     dom.codeInput.addEventListener('keydown', (e) => {
       if (e.key === 'Tab') {
         e.preventDefault();
-        const start = dom.codeInput.selectionStart;
-        const end = dom.codeInput.selectionEnd;
-        dom.codeInput.value = dom.codeInput.value.slice(0, start) + '    ' + dom.codeInput.value.slice(end);
-        dom.codeInput.selectionStart = dom.codeInput.selectionEnd = start + 4;
-        dom.codeInput.dispatchEvent(new Event('input'));
+        changeEditorIndent(e.shiftKey);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === ']' || e.key === '[')) {
+        e.preventDefault();
+        changeEditorIndent(e.key === '[');
+        return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();

@@ -84,6 +84,15 @@
               </div>
             </div>
           </div>
+          <div class="editor-ops" id="editorOps" aria-label="选区编辑">
+            <span class="ops-title">选区编辑</span>
+            <span id="selectionInfo" aria-live="polite">未选择代码</span>
+            <div class="ops-actions">
+              <button type="button" class="tool-btn text" id="btnCopySelection" title="复制选中的代码，不含行号（Ctrl+C）" disabled>复制选区</button>
+              <button type="button" class="tool-btn text" id="btnIndentSelection" title="为选中的行增加 4 个空格（Tab / Ctrl+]）">缩进</button>
+              <button type="button" class="tool-btn text" id="btnOutdentSelection" title="为选中的行移除缩进（Shift+Tab / Ctrl+[）">反缩进</button>
+            </div>
+          </div>
           <div class="editor-wrap-measure" id="editorWrapMeasure" aria-hidden="true"></div>
           <div class="editor-shell">
             <pre class="editor-gutter" id="editorGutter" aria-hidden="true"></pre>
