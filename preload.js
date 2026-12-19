@@ -5,6 +5,8 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('api', {
   getConfig: () => ipcRenderer.invoke('config:get'),
   saveConfig: (payload) => ipcRenderer.invoke('config:save', payload),
+  editorPrefsGet: () => ipcRenderer.invoke('editor:prefs:get'),
+  editorPrefsSave: (payload) => ipcRenderer.invoke('editor:prefs:save', payload),
   testConnection: (payload) => ipcRenderer.invoke('ai:test', payload),
   chat: (payload) => ipcRenderer.invoke('ai:chat', payload),
   abort: (requestId) => ipcRenderer.invoke('ai:abort', requestId),

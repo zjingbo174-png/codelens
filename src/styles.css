@@ -340,14 +340,39 @@ a:hover { text-decoration: underline; }
 .source-body { flex: 1; min-height: 0; position: relative; }
 
 /* ============================== 编辑器 ============================== */
-.editor-shell { display: grid; grid-template-columns: 54px minmax(0, 1fr); height: 100%; }
+.editor-view:not([hidden]) { display: flex; flex-direction: column; height: 100%; }
+.editor-view[hidden] { display: none; }
+.editor-tools {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 7px 12px; border-bottom: 1px solid var(--line-soft); background: var(--panel-2);
+  font: 11px/1.2 var(--font); color: var(--muted);
+}
+.find-box, .edit-prefs, .font-stepper { display: flex; align-items: center; gap: 5px; }
+.find-box { flex: 1 1 255px; min-width: 0; }
+#findInput {
+  min-width: 0; flex: 1; width: 120px; height: 28px; padding: 3px 9px; border-radius: 7px;
+  border: 1px solid var(--line); background: var(--code-bg); color: var(--text);
+  font: 11.5px/1.3 var(--mono); outline: none;
+}
+#findInput:focus { border-color: var(--accent-2); box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.12); }
+#findCount { min-width: 46px; text-align: center; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tool-btn {
+  height: 28px; padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; cursor: pointer;
+  background: transparent; color: var(--text-2); font: 11px/1 var(--font); white-space: nowrap;
+}
+.tool-btn:hover { color: var(--text); border-color: var(--accent); background: var(--accent-softer); }
+.tool-btn:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 1px; }
+.tool-btn[aria-pressed="true"] { color: #04202a; background: var(--accent-2); border-color: var(--accent-2); }
+#fontValue { min-width: 53px; text-align: center; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.editor-shell { display: grid; grid-template-columns: 54px minmax(0, 1fr); height: 100%; flex: 1; min-height: 0; }
+.editor-view { --editor-font-size: 13.5px; --editor-line-height: 22px; }
 .editor-gutter {
   margin: 0;
   padding: 16px 10px 60px 0;
   overflow: hidden;
   text-align: right;
   color: var(--faint);
-  font: 13.5px/22px var(--mono);
+  font: var(--editor-font-size) / var(--editor-line-height) var(--mono);
   user-select: none;
 }
 .editor-main { position: relative; min-width: 0; overflow: hidden; }
@@ -356,7 +381,7 @@ a:hover { text-decoration: underline; }
   inset: 0;
   margin: 0;
   padding: 16px 20px 60px;
-  font: 13.5px/22px var(--mono);
+  font: var(--editor-font-size) / var(--editor-line-height) var(--mono);
   white-space: pre;
   overflow: auto;
   tab-size: 4;
@@ -375,6 +400,14 @@ a:hover { text-decoration: underline; }
 }
 .editor-textarea::placeholder { color: var(--faint); -webkit-text-fill-color: var(--faint); opacity: 0.85; }
 .editor-textarea::selection { background: rgba(34, 211, 238, 0.22); color: transparent; -webkit-text-fill-color: transparent; }
+.editor-view.wrap-code .editor-highlight,
+.editor-view.wrap-code .editor-textarea { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+.editor-view.wrap-code .editor-textarea { overflow-x: hidden; scrollbar-width: none; }
+.editor-wrap-measure {
+  position: absolute; left: -10000px; top: 0; visibility: hidden; pointer-events: none;
+  box-sizing: border-box; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
+  font: var(--editor-font-size) / var(--editor-line-height) var(--mono);
+}
 
 /* ============================== 只读代码 ============================== */
 .code-view { height: 100%; }

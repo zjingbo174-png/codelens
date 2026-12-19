@@ -67,6 +67,24 @@
 
       <div class="source-body" id="sourceBody">
         <div class="editor-view" id="editorView">
+          <div class="editor-tools" id="editorTools">
+            <div class="find-box">
+              <input id="findInput" type="text" spellcheck="false" autocomplete="off" aria-label="在当前代码中查找" placeholder="查找代码…" />
+              <span id="findCount" aria-live="polite">0 处</span>
+              <button class="tool-btn" id="btnFindPrev" title="上一个匹配（Shift+Enter）" aria-label="上一个匹配">↑</button>
+              <button class="tool-btn" id="btnFindNext" title="下一个匹配（Enter）" aria-label="下一个匹配">↓</button>
+              <button class="tool-btn text" id="btnFindClose" title="关闭查找（Esc）">关闭</button>
+            </div>
+            <div class="edit-prefs">
+              <button class="tool-btn text" id="btnWrap" aria-pressed="false" title="只切换显示方式，不改源码">自动换行</button>
+              <div class="font-stepper" role="group" aria-label="编辑器字体大小">
+                <button class="tool-btn" id="btnFontDown" aria-label="减小字体" title="减小字体">A−</button>
+                <span id="fontValue" title="当前编辑器字号">13.5 px</span>
+                <button class="tool-btn" id="btnFontUp" aria-label="增大字体" title="增大字体">A+</button>
+              </div>
+            </div>
+          </div>
+          <div class="editor-wrap-measure" id="editorWrapMeasure" aria-hidden="true"></div>
           <div class="editor-shell">
             <pre class="editor-gutter" id="editorGutter" aria-hidden="true"></pre>
             <div class="editor-main">

@@ -533,6 +533,27 @@ function configPath() {
   return path.join(app.getPath('userData'), 'config.json');
 }
 
+function editorPrefsPath() {
+  return path.join(app.getPath('userData'), 'editor-prefs.json');
+}
+
+function normalizeEditorPrefs(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const size = Number(src.fontSize);
+  return {
+    fontSize: Number.isFinite(size) ? Math.max(11, Math.min(24, Math.round(size * 10) / 10)) : 13.5,
+    wrap: src.wrap === true,
+  };
+}
+
+function readEditorPrefs() {
+  try {
+    return normalizeEditorPrefs(JSON.parse(fs.readFileSync(editorPrefsPath(), 'utf8')));
+  } catch {
+    return null;
+  }
+}
+
 function readRawConfig() {
   try {
     return JSON.parse(fs.readFileSync(configPath(), 'utf8'));
@@ -2029,6 +2050,22 @@ ipcMain.handle('project:close', () => projectCloseCurrent());
 ipcMain.handle('project:limits', () => ({ ...PROJECT_LIMITS }));
 
 ipcMain.handle('config:get', () => publicConfig());
+
+ipcMain.handle('editor:prefs:get', () => {
+  const prefs = readEditorPrefs();
+  return { ok: true, prefs };
+});
+
+ipcMain.handle('editor:prefs:save', (_evt, payload) => {
+  try {
+    const prefs = normalizeEditorPrefs(payload);
+    writeJsonAtomic(editorPrefsPath(), prefs);
+    return { ok: true, prefs };
+  } catch (err) {
+    console.error('Failed to save editor preferences', err);
+    return { ok: false };
+  }
+});
 
 ipcMain.handle('config:save', (_evt, payload) => {
   const p = payload || {};

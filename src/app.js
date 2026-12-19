@@ -128,6 +128,8 @@ public class BinarySearch {
   let saveTimer = null;
   let levelTimer = null;
   let explainPaintTimer = null;
+  const EDITOR_PREFS_KEY = 'codelens.editor-prefs.v1';
+  let editorPrefs = { fontSize: 13.5, wrap: false };
 
   const dom = {};
 
@@ -135,6 +137,8 @@ public class BinarySearch {
     [
       'workspace', 'langPill', 'langDot', 'langLabel', 'langConf', 'langSelect', 'levelPicker',
       'btnTheme', 'btnSettings', 'btnSample', 'btnEdit', 'btnClear', 'srcTabs', 'fnStrip',
+      'editorTools', 'editorWrapMeasure', 'findInput', 'findCount', 'btnFindPrev', 'btnFindNext', 'btnFindClose',
+      'btnWrap', 'btnFontDown', 'btnFontUp', 'fontValue',
       'editorView', 'imageView', 'codeView', 'codeScroll', 'codeLines', 'codeInput',
       'editorGutter', 'editorHighlight', 'btnAnalyze', 'footMeta',
       'dropZone', 'fileInput', 'btnPickImage', 'btnPasteImage', 'ocrResult', 'ocrText',
@@ -268,18 +272,174 @@ public class BinarySearch {
     return lines;
   }
 
+  function updateEditorGutter(value) {
+    const lines = value.split('\n');
+    const numbers = [];
+    // With soft wrapping a logical line may span several visual rows. Keep its
+    // number on the first row and leave continuation rows blank so the gutter
+    // never pretends a continuation is another source line.
+    if (editorPrefs.wrap && !dom.editorView.hidden && dom.editorWrapMeasure && dom.codeInput.clientWidth > 0) {
+      const cs = getComputedStyle(dom.codeInput);
+      const lineHeight = parseFloat(cs.lineHeight) || 22;
+      const contentWidth = Math.max(1, dom.codeInput.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight));
+      dom.editorWrapMeasure.style.width = contentWidth + 'px';
+      lines.forEach((line, index) => {
+        dom.editorWrapMeasure.textContent = line || ' ';
+        const rows = Math.max(1, Math.round(dom.editorWrapMeasure.getBoundingClientRect().height / lineHeight));
+        numbers.push(String(index + 1));
+        for (let row = 1; row < rows; row++) numbers.push('');
+      });
+      dom.editorWrapMeasure.textContent = '';
+    } else {
+      for (let i = 1; i <= lines.length; i++) numbers.push(String(i));
+    }
+    dom.editorGutter.textContent = numbers.join('\n');
+  }
+
   function updateEditorNow() {
     const value = dom.codeInput.value;
     state.code = value;
-    const lineCount = value.split('\n').length;
-    const numbers = [];
-    for (let i = 1; i <= lineCount; i++) numbers.push(i);
-    dom.editorGutter.textContent = numbers.join('\n');
+    updateEditorGutter(value);
 
     const langId = state.lang === 'auto' ? L.detect(value).id : state.lang;
     const highlighted = value.length > HIGHLIGHT_MAX_CHARS ? esc(value) : highlightCode(value, langId);
     dom.editorHighlight.innerHTML = highlighted + '\n';
     syncEditorScroll();
+  }
+
+  // D21: editor comfort preferences stay local and presentation-only. They never
+  // mutate the document, selection, analysis, or any AI request.
+  function normalizeEditorPrefs(raw) {
+    const prefs = { fontSize: 13.5, wrap: false };
+    if (raw && Number.isFinite(Number(raw.fontSize))) {
+      prefs.fontSize = Math.max(11, Math.min(24, Math.round(Number(raw.fontSize) * 10) / 10));
+    }
+    prefs.wrap = !!(raw && raw.wrap === true);
+    return prefs;
+  }
+
+  function loadEditorPrefs() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(EDITOR_PREFS_KEY) || 'null');
+      if (raw) return normalizeEditorPrefs(raw);
+    } catch { /* corrupt preference uses safe defaults */ }
+    return normalizeEditorPrefs(null);
+  }
+
+  function saveEditorPrefs() {
+    try { localStorage.setItem(EDITOR_PREFS_KEY, JSON.stringify(editorPrefs)); } catch { /* ignore quota */ }
+    if (window.api && typeof window.api.editorPrefsSave === 'function') window.api.editorPrefsSave(editorPrefs).catch(() => {});
+  }
+
+  function applyEditorPrefs() {
+    const lineHeight = Math.round(editorPrefs.fontSize * 22 / 13.5);
+    dom.editorView.style.setProperty('--editor-font-size', editorPrefs.fontSize + 'px');
+    dom.editorView.style.setProperty('--editor-line-height', lineHeight + 'px');
+    dom.editorView.classList.toggle('wrap-code', editorPrefs.wrap === true);
+    dom.btnWrap.setAttribute('aria-pressed', editorPrefs.wrap ? 'true' : 'false');
+    dom.btnWrap.textContent = editorPrefs.wrap ? '已换行 · 点此还原' : '自动换行';
+    dom.fontValue.textContent = editorPrefs.fontSize + ' px';
+    dom.fontValue.title = `当前编辑器字号 ${editorPrefs.fontSize} px，等宽高亮与行号同步缩放`;
+    updateEditorNow();
+    syncEditorScroll();
+  }
+
+  function changeEditorFont(delta) {
+    editorPrefs.fontSize = Math.max(11, Math.min(24, Math.round((editorPrefs.fontSize + delta) * 10) / 10));
+    applyEditorPrefs();
+    saveEditorPrefs();
+  }
+
+  function editorFindMatches() {
+    const needle = (dom.findInput.value || '').toLocaleLowerCase();
+    if (!needle) return [];
+    const hay = state.code.toLocaleLowerCase();
+    const found = [];
+    let at = 0;
+    while (at <= hay.length - needle.length) {
+      const hit = hay.indexOf(needle, at);
+      if (hit < 0) break;
+      found.push(hit);
+      at = hit + needle.length;
+    }
+    return found;
+  }
+
+  function refreshFindCount(position) {
+    const matches = editorFindMatches();
+    if (!(dom.findInput.value || '')) dom.findCount.textContent = '0 处';
+    else if (!matches.length) dom.findCount.textContent = '无匹配';
+    else dom.findCount.textContent = position >= 0 ? `${position + 1}/${matches.length}` : `${matches.length} 处`;
+    return matches;
+  }
+
+  function openEditorFind() {
+    if (state.srcMode !== 'edit' || dom.editorView.hidden) return;
+    dom.findInput.focus();
+    dom.findInput.select();
+  }
+
+  function closeEditorFind() {
+    dom.findInput.value = '';
+    refreshFindCount(-1);
+    dom.codeInput.focus();
+  }
+
+  function moveEditorFind(direction) {
+    if (state.srcMode !== 'edit' || dom.editorView.hidden) return;
+    const matches = refreshFindCount(-1);
+    if (!matches.length) return;
+    const needleLen = dom.findInput.value.length;
+    const start = dom.codeInput.selectionStart;
+    const end = dom.codeInput.selectionEnd;
+    const current = end - start === needleLen ? matches.indexOf(start) : -1;
+    let target = -1;
+    if (direction > 0) {
+      target = current >= 0 ? (current + 1) % matches.length : matches.findIndex((x) => x >= end);
+      if (target < 0) target = 0;
+    } else {
+      target = current >= 0 ? (current - 1 + matches.length) % matches.length : -1;
+      if (target < 0) {
+        for (let i = matches.length - 1; i >= 0; i--) if (matches[i] < start) { target = i; break; }
+        if (target < 0) target = matches.length - 1;
+      }
+    }
+    dom.codeInput.focus();
+    dom.codeInput.setSelectionRange(matches[target], matches[target] + needleLen);
+    refreshFindCount(target);
+  }
+
+  async function bindEditorComfort() {
+    editorPrefs = loadEditorPrefs();
+    applyEditorPrefs();
+    dom.btnWrap.addEventListener('click', () => {
+      editorPrefs.wrap = !editorPrefs.wrap;
+      applyEditorPrefs();
+      saveEditorPrefs();
+    });
+    dom.btnFontDown.addEventListener('click', () => changeEditorFont(-1));
+    dom.btnFontUp.addEventListener('click', () => changeEditorFont(1));
+    dom.btnFindNext.addEventListener('click', () => moveEditorFind(1));
+    dom.btnFindPrev.addEventListener('click', () => moveEditorFind(-1));
+    dom.btnFindClose.addEventListener('click', closeEditorFind);
+    dom.findInput.addEventListener('input', () => refreshFindCount(-1));
+    dom.findInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); moveEditorFind(e.shiftKey ? -1 : 1); }
+      if (e.key === 'Escape') { e.preventDefault(); closeEditorFind(); }
+    });
+    window.addEventListener('resize', () => { if (editorPrefs.wrap) updateEditorNow(); });
+    // The main process stores preferences as a small user-data file. This keeps
+    // them durable even if Electron closes before the renderer's disk cache flushes.
+    if (window.api && typeof window.api.editorPrefsGet === 'function') {
+      try {
+        const saved = await window.api.editorPrefsGet();
+        if (saved && saved.ok && saved.prefs) {
+          editorPrefs = normalizeEditorPrefs(saved.prefs);
+          try { localStorage.setItem(EDITOR_PREFS_KEY, JSON.stringify(editorPrefs)); } catch { /* optional mirror */ }
+          applyEditorPrefs();
+        }
+      } catch { /* localStorage fallback remains usable */ }
+    }
   }
 
   function scheduleEditorUpdate() {
@@ -2418,6 +2578,11 @@ public class BinarySearch {
       }
       const tag = (e.target && e.target.tagName) || '';
       const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable);
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && state.srcMode === 'edit' && !dom.editorView.hidden && (!typing || e.target === dom.codeInput)) {
+        e.preventDefault();
+        openEditorFind();
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();
         runAnalyze();
@@ -2479,6 +2644,7 @@ public class BinarySearch {
     cacheDom();
     buildLangSelect();
     bindEvents();
+    await bindEditorComfort();
 
     const theme = localStorage.getItem(LS.theme) || 'dark';
     applyTheme(theme);
