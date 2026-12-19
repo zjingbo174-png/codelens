@@ -506,6 +506,22 @@
         <button class="btn ghost sm" id="btnClearKey">清除密钥</button>
         <span class="test-result" id="testResult"></span>
       </div>
+      <div class="explain-prefs" id="explainPrefs">
+        <div class="explain-prefs-head">
+          <strong>讲解偏好</strong>
+          <span>只影响后续 AI 讲解；本地模式不调用 AI，不会声称已应用这些偏好。</span>
+        </div>
+        <div class="explain-pref-chips" role="group" aria-label="讲解偏好">
+          <label class="pref-chip"><input type="checkbox" id="prefExamples" />多举例子</label>
+          <label class="pref-chip"><input type="checkbox" id="prefPlain" />尽量用大白话</label>
+          <label class="pref-chip"><input type="checkbox" id="prefUsage" />先讲怎么用</label>
+          <label class="pref-chip"><input type="checkbox" id="prefKeypoints" />只讲关键</label>
+          <label class="pref-chip"><input type="checkbox" id="prefBrief" />尽量简短</label>
+        </div>
+        <label class="field-hint explain-pref-custom-label" for="prefCustom">自定义要求（可选，最多 160 字，只作为表达偏好）</label>
+        <input id="prefCustom" class="input" type="text" maxlength="160" placeholder="例如：多用生活类比；每个函数先给一句用途" autocomplete="off" />
+        <span class="field-hint" id="explainPrefsHint">保存设置时一并保存；下一次 AI 讲解会带上所选偏好。</span>
+      </div>
       <div class="settings-note">
         <strong>本地模式</strong>：不填 Key 也能用「本地结构分析」，会列出函数、参数、变量和内置函数解释，但不会生成 AI 讲解与智能调试脚本。
       </div>

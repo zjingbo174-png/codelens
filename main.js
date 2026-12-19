@@ -595,6 +595,18 @@ function detectLocalDeepSeekKey() {
 
 let config = null;
 
+function normalizeExplainPrefs(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const out = {};
+  for (const key of ['examples', 'plain', 'usage', 'keypoints', 'brief']) out[key] = src[key] === true;
+  out.custom = String(src.custom == null ? '' : src.custom)
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 160);
+  return out;
+}
+
 function loadConfig() {
   const raw = readRawConfig();
   config = {
@@ -604,6 +616,7 @@ function loadConfig() {
     keySource: raw.keySource || '',
     keyCleared: !!raw.keyCleared,
     firstRunDone: !!raw.firstRunDone,
+    explainPrefs: normalizeExplainPrefs(raw.explainPrefs),
   };
 
   if (!config.apiKey && !config.keyCleared) {
@@ -636,6 +649,7 @@ function persistConfig() {
           keySource: config.keySource,
           keyCleared: !!config.keyCleared,
           firstRunDone: true,
+          explainPrefs: normalizeExplainPrefs(config.explainPrefs),
         },
         null,
         2
@@ -657,6 +671,7 @@ function publicConfig() {
     hasKey: !!key,
     keyHint: key ? 'sk-••••••' : '',
     keySource: config.keySource,
+    explainPrefs: normalizeExplainPrefs(config.explainPrefs),
     encryption: (() => {
       try {
         return safeStorage.isEncryptionAvailable();
@@ -2081,6 +2096,7 @@ ipcMain.handle('config:save', (_evt, payload) => {
     config.keySource = '';
     config.keyCleared = true;
   }
+  if (p.explainPrefs && typeof p.explainPrefs === 'object') config.explainPrefs = normalizeExplainPrefs(p.explainPrefs);
   const ok = persistConfig();
   return { ok, config: publicConfig() };
 });

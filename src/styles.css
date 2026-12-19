@@ -1136,6 +1136,16 @@ button.fold-toggle:hover, button.fold-toggle:focus-visible { color: var(--accent
 .test-result.err { color: var(--red); }
 .settings-note { font-size: 11.5px; line-height: 1.7; color: var(--muted); background: var(--panel-2); border: 1px solid var(--line-soft); padding: 10px 12px; border-radius: 9px; }
 .settings-note strong { color: var(--text-2); }
+.explain-prefs { display: flex; flex-direction: column; gap: 7px; padding: 11px 12px; border: 1px solid var(--line-soft); border-radius: 10px; background: var(--panel-2); }
+.explain-prefs-head { display: flex; flex-direction: column; gap: 3px; }
+.explain-prefs-head strong { font-size: 12px; color: var(--text-2); }
+.explain-prefs-head span { font-size: 10.5px; line-height: 1.6; color: var(--faint); }
+.explain-pref-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.pref-chip { display: inline-flex; align-items: center; gap: 5px; padding: 5px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--text-2); font-size: 11px; cursor: pointer; user-select: none; }
+.pref-chip:has(input:checked) { border-color: rgba(34, 211, 238, 0.45); background: rgba(34, 211, 238, 0.1); color: var(--accent-2); }
+.pref-chip input { width: 12px; height: 12px; margin: 0; accent-color: var(--accent-2); }
+.explain-pref-custom-label { margin-top: 1px; }
+.explain-prefs .input { padding: 8px 10px; font-size: 11.5px; }
 .settings-foot { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--faint); margin-top: 2px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 16px 24px 22px; }
 

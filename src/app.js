@@ -18,6 +18,7 @@
     doc: 'codelens.doc.v1',
     theme: 'codelens.theme.v1',
     level: 'codelens.level.v1',
+    explainPrefs: 'codelens.explainPrefs.v1',
   };
 
   const SAMPLES = [
@@ -107,6 +108,7 @@ public class BinarySearch {
     srcTab: 'paste',
     activeTab: 'overview',
     level: 'reader',
+    explainPrefs: AI.normalizeExplainPrefs(null),
     config: { hasKey: false, apiBase: '', model: '', keyHint: '', keySource: '' },
     explain: { target: 'overall', content: '', status: 'idle', requestId: null, ai: false, cache: new Map(), seq: 0 },
     trace: { target: 'overall', data: null, index: 0, playing: false, timer: null, speed: 1, sourceMode: 'auto', status: 'idle', cache: new Map(), hint: '', error: '', reqSeq: 0 },
@@ -169,6 +171,7 @@ public class BinarySearch {
       'dbgProgress', 'dbgProgressText', 'dbgSpeed', 'dbgStepLine', 'dbgStepTitle', 'dbgStepDetail',
       'dbgStepCode', 'dbgVars', 'dbgOutput', 'dbgTimeline', 'dbgResult', 'debugDot',
       'settingsModal', 'btnSettingsClose', 'btnSettingsCancel', 'btnSettingsSave',
+      'explainPrefs', 'prefExamples', 'prefPlain', 'prefUsage', 'prefKeypoints', 'prefBrief', 'prefCustom', 'explainPrefsHint',
       'setBase', 'setModel', 'setKey', 'keyState', 'keyHint', 'btnTestKey', 'btnClearKey',
       'testResult', 'aboutVersion', 'linkGithub', 'toasts', 'splitter', 'aiChip', 'aiChipText',
       'rightTabs',
@@ -1018,7 +1021,12 @@ public class BinarySearch {
   }
 
   function explainCacheKey(target) {
-    return `${state.codeHash}|${target}|${state.level}|${state.explain.contextKey || ''}`;
+    return `${state.codeHash}|${target}|${state.level}|${state.explain.contextKey || ''}|${JSON.stringify(AI.normalizeExplainPrefs(state.explainPrefs))}`;
+  }
+
+  function explainPrefsCount(prefs) {
+    const p = AI.normalizeExplainPrefs(prefs);
+    return ['examples', 'plain', 'usage', 'keypoints', 'brief'].filter((k) => p[k]).length + (p.custom ? 1 : 0);
   }
 
   function codeLineCount() {
@@ -1263,7 +1271,10 @@ public class BinarySearch {
     }
     const target = state.explain.target === 'overall' ? '整体代码' : moduleLabel(state.analysis.modules.find((m) => m.id === state.explain.target));
     const level = levelMeta(state.level);
-    const aiLabel = state.config.hasKey ? (state.explain.ai ? 'AI 生成' : '待生成') : '本地解析';
+    const prefCount = explainPrefsCount(state.explainPrefs);
+    const aiLabel = state.config.hasKey
+      ? (state.explain.ai ? 'AI 生成' : '待生成') + (prefCount ? ` · 偏好 ${prefCount} 项` : '')
+      : '本地解析' + (prefCount ? ' · 未应用 AI 偏好' : '');
     const streaming = state.explain.status === 'streaming' ? '<span class="streaming">正在生成</span>' : '';
     const loc = state.activeLine && String(state.explain.content || '').trim()
       ? `<span class="pill loc">第 ${state.activeLine} 行</span>`
@@ -1370,6 +1381,7 @@ public class BinarySearch {
         target: state.explain.target,
         level: state.level,
         code: state.code,
+        preferences: state.explainPrefs,
         projectContext: projectContext ? projectContext.prompt : '',
         onStart: (id) => { state.explain.requestId = id; },
         onDelta: (delta) => {
@@ -2617,6 +2629,8 @@ public class BinarySearch {
     } catch {
       state.config = { hasKey: false, apiBase: 'https://api.deepseek.com/v1', model: 'deepseek-chat' };
     }
+    // Main-process config is the durable source of truth for explanation preferences.
+    if (state.config && state.config.explainPrefs) state.explainPrefs = AI.normalizeExplainPrefs(state.config.explainPrefs);
     setAiStatus(state.config.hasKey ? 'online' : 'offline');
     renderExplainMeta();
   }
@@ -2633,6 +2647,16 @@ public class BinarySearch {
       : '密钥只保存在本机配置目录，不会上传到除模型服务商之外的任何地方。';
     dom.testResult.textContent = '';
     dom.testResult.className = 'test-result';
+    const prefs = AI.normalizeExplainPrefs(state.explainPrefs);
+    dom.prefExamples.checked = prefs.examples;
+    dom.prefPlain.checked = prefs.plain;
+    dom.prefUsage.checked = prefs.usage;
+    dom.prefKeypoints.checked = prefs.keypoints;
+    dom.prefBrief.checked = prefs.brief;
+    dom.prefCustom.value = prefs.custom;
+    dom.explainPrefsHint.textContent = state.config.hasKey
+      ? '保存设置时一并保存；下一次 AI 讲解会带上所选偏好。'
+      : '当前是本地无 Key 模式：偏好会保存，但不会调用 AI，也不会声称已应用 AI 偏好。';
     try {
       const info = await window.api.appInfo();
       dom.aboutVersion.textContent = `码镜 CodeLens v${info.version} · Electron ${info.electron}`;
@@ -2646,9 +2670,18 @@ public class BinarySearch {
   }
 
   async function saveSettings() {
+    const nextPrefs = AI.normalizeExplainPrefs({
+      examples: dom.prefExamples.checked,
+      plain: dom.prefPlain.checked,
+      usage: dom.prefUsage.checked,
+      keypoints: dom.prefKeypoints.checked,
+      brief: dom.prefBrief.checked,
+      custom: dom.prefCustom.value,
+    });
     const payload = {
       apiBase: dom.setBase.value.trim() || 'https://api.deepseek.com/v1',
       model: dom.setModel.value.trim() || 'deepseek-chat',
+      explainPrefs: nextPrefs,
     };
     if (dom.setKey.value.trim()) payload.apiKey = dom.setKey.value.trim();
     const res = await window.api.saveConfig(payload);
@@ -2657,6 +2690,10 @@ public class BinarySearch {
       return;
     }
     state.config = res.config;
+    const prefsChanged = JSON.stringify(nextPrefs) !== JSON.stringify(AI.normalizeExplainPrefs(state.explainPrefs));
+    state.explainPrefs = nextPrefs;
+    try { localStorage.setItem(LS.explainPrefs, JSON.stringify(nextPrefs)); } catch { /* session copy still applies */ }
+    if (prefsChanged) state.explain.cache.clear();
     setAiStatus(state.config.hasKey ? 'online' : 'offline');
     renderExplainMeta();
     closeSettings();
@@ -3410,6 +3447,7 @@ public class BinarySearch {
     applyTheme(theme);
     const savedLevel = localStorage.getItem(LS.level);
     if (savedLevel && AI.LEVELS[savedLevel]) state.level = savedLevel;
+    try { state.explainPrefs = AI.normalizeExplainPrefs(JSON.parse(localStorage.getItem(LS.explainPrefs) || 'null')); } catch { state.explainPrefs = AI.normalizeExplainPrefs(null); }
     $$('#levelPicker button').forEach((b) => b.classList.toggle('active', b.dataset.level === state.level));
 
     const savedWidth = localStorage.getItem('codelens.srcw');
