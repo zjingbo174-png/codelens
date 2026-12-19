@@ -1816,6 +1816,7 @@ function readZipProject(zipPath) {
   const cdOffset = buf.readUInt32LE(eocd + 16);
   if (cdOffset + cdSize > buf.length) return { ok: false, error: 'ZIP 已损坏或不完整：目录越出文件范围' };
   const entries = [];
+  const seenNames = new Set();
   let cursor = cdOffset;
   for (let n = 0; n < count; n += 1) {
     if (cursor + 46 > buf.length || buf.readUInt32LE(cursor) !== 0x02014b50) return { ok: false, error: 'ZIP 已损坏：中央目录无效' };
@@ -1827,11 +1828,15 @@ function readZipProject(zipPath) {
     const extraLen = buf.readUInt16LE(cursor + 30);
     const commentLen = buf.readUInt16LE(cursor + 32);
     const localOffset = buf.readUInt32LE(cursor + 42);
+    if (compSize === 0xffffffff || uncompSize === 0xffffffff || localOffset === 0xffffffff) return { ok: false, error: '暂不支持 ZIP64 格式，请使用普通 ZIP' };
     if (cursor + 46 + nameLen + extraLen + commentLen > buf.length) return { ok: false, error: 'ZIP 已损坏：文件名越界' };
     const rawName = buf.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8');
     const safeName = safeZipEntryName(rawName);
-    if (!safeName || rawName.includes('..') || rawName.includes('\\')) return { ok: false, error: '已拒绝导入：ZIP 含越出项目根目录或可疑路径 ' + rawName.slice(0, 100) };
-    entries.push({ rawName, name: safeName, isDir: /\/$/.test(rawName), flags, method, compSize, uncompSize, localOffset });
+    const crc = buf.readUInt32LE(cursor + 16);
+    if (!safeName || rawName.includes('\\')) return { ok: false, error: '已拒绝导入：ZIP 含越出项目根目录或可疑路径 ' + rawName.slice(0, 100) };
+    if (seenNames.has(safeName)) return { ok: false, error: '已拒绝导入：ZIP 含重复文件路径 ' + safeName.slice(0, 100) };
+    seenNames.add(safeName);
+    entries.push({ rawName, name: safeName, isDir: /\/$/.test(rawName), flags, method, crc, compSize, uncompSize, localOffset });
     cursor += 46 + nameLen + extraLen + commentLen;
   }
   if (entries.length !== count) return { ok: false, error: 'ZIP 已损坏：条目数量不一致' };
@@ -1864,6 +1869,7 @@ function readZipProject(zipPath) {
     }
     if (data.length > PROJECT_LIMITS.maxFileBytes) return { ok: false, error: '已拒绝导入：ZIP 条目解压后超过安全上限（疑似压缩炸弹）' };
     if (data.length !== entry.uncompSize) return { ok: false, error: 'ZIP 已损坏：解压长度与目录不一致' };
+    if ((zlib.crc32(data) >>> 0) !== entry.crc) return { ok: false, error: 'ZIP 已损坏：条目校验和不一致' };
     totalBytes += data.length;
     if (totalBytes > PROJECT_LIMITS.maxTotalBytes) return { ok: false, error: '项目总内容超过 ' + PROJECT_LIMITS.maxTotalBytes + ' 字符的安全上限，未导入' };
     if (!projectLanguage(entry.name)) { skipped.push({ name: entry.name, reason: '不支持的文件类型' }); continue; }
@@ -1945,9 +1951,8 @@ function readFolderProject(rootPath) {
 }
 function projectLoad(kind, input) {
   let result, name;
-  const folder = kind === 'folder' || (kind === 'files' && typeof input === 'string' && !Array.isArray(input));
   const filePaths = Array.isArray(input) ? input : (typeof input === 'string' ? [input] : []);
-  if (kind === 'folder' || (kind === 'files' && folder)) {
+  if (kind === 'folder') {
     name = path.basename(path.resolve(String(filePaths[0] || '')));
     result = readFolderProject(String(filePaths[0] || ''));
   } else if (kind === 'zip') {

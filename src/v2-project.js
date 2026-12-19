@@ -229,8 +229,13 @@
       }
       switching = false;
       try { if (api.projectClose) await api.projectClose(); } catch { /* main only keeps a summary */ }
+      const dirtyCount = project ? project.files.filter((file) => file.dirty).length : 0;
       project = null; activePath = ''; soloDoc = null;
-      setStatus(ok ? '已关闭项目，旧项目内容不再显示或提供给后续能力；已恢复打开项目前的单文件草稿。' : '项目已关闭，但恢复单文件草稿时编辑器正忙，请重新粘贴或打开文件。', ok ? 'ok' : 'warn');
+      setStatus(ok
+        ? (dirtyCount
+          ? '已关闭项目并丢弃 ' + dirtyCount + ' 个文件的会话内未保存修改（原磁盘文件未改动）；已恢复打开项目前的单文件草稿。'
+          : '已关闭项目，旧项目内容不再显示或提供给后续能力；已恢复打开项目前的单文件草稿。')
+        : '项目已关闭' + (dirtyCount ? '并丢弃 ' + dirtyCount + ' 个文件的未保存修改' : '') + '，但恢复单文件草稿时编辑器正忙，请重新粘贴或打开文件。', ok ? 'ok' : 'warn');
     });
   }
 
