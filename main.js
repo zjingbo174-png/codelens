@@ -22,6 +22,27 @@ let mainWindow = null;
 // ---------------------------------------------------------------------------
 const LIBRARY_MAX_TEXT = 500000;
 const LIBRARY_VERSION = 2;
+// A shared file repair can be observed by either the history or snippet list first.
+// Remember one repair batch in memory so both visible channels can explain it once.
+// It never latches across a restart and does not quarantine the same records twice.
+let libraryWarningBatch = { signature: '', warnings: [], delivered: new Set() };
+function rememberLibraryWarnings(warnings) {
+  if (!Array.isArray(warnings) || !warnings.length) return;
+  const signature = JSON.stringify(warnings);
+  if (libraryWarningBatch.signature === signature) return;
+  libraryWarningBatch = { signature, warnings: warnings.slice(), delivered: new Set() };
+}
+function consumeLibraryWarnings(channel, warnings) {
+  const own = Array.isArray(warnings) ? warnings.slice() : [];
+  rememberLibraryWarnings(own);
+  if (libraryWarningBatch.warnings.length && !libraryWarningBatch.delivered.has(channel)) {
+    for (const warning of libraryWarningBatch.warnings) {
+      if (!own.some((item) => JSON.stringify(item) === JSON.stringify(warning))) own.push(warning);
+    }
+    libraryWarningBatch.delivered.add(channel);
+  }
+  return own;
+}
 function libraryFilePath() {
   return path.join(app.getPath('userData'), 'library.json');
 }
@@ -107,7 +128,7 @@ function sortHistories(histories) {
     return (b.updatedAt - a.updatedAt) || (b.createdAt - a.createdAt) || a.id.localeCompare(b.id);
   });
 }
-function appendLibraryQuarantine(records) {
+function appendLibraryQuarantine(records, kind) {
   const target = libraryQuarantinePath();
   let current = { version: 1, items: [] };
   if (fs.existsSync(target)) {
@@ -125,7 +146,8 @@ function appendLibraryQuarantine(records) {
     current.items.push({
       id: 'q_' + now.toString(36) + '_' + index + '_' + crypto.randomBytes(3).toString('hex'),
       quarantinedAt: now,
-      reason: '历史记录字段不完整或类型错误',
+      kind: kind === 'snippets' ? 'snippet' : 'history',
+      reason: kind === 'snippets' ? '片段字段不完整、标签不合法或 ID 重复' : '历史记录字段不完整或类型错误',
       record: record === undefined ? null : record,
     });
   });
@@ -151,13 +173,16 @@ function readLibraryFile() {
     parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('bad root');
     if (parsed.histories !== undefined && !Array.isArray(parsed.histories)) throw new Error('bad histories');
+    if (parsed.snippets !== undefined && !Array.isArray(parsed.snippets)) throw new Error('bad snippets');
   } catch (err) {
     const moved = quarantineWholeLibrary();
     if (!moved.ok) {
       warnings.push({ kind: 'quarantine-failed' });
+      rememberLibraryWarnings(warnings);
       return { data: emptyLibrary(), warnings, blocked: true };
     }
     warnings.push({ kind: 'file-quarantined', file: moved.file });
+    rememberLibraryWarnings(warnings);
     return { data: emptyLibrary(), warnings, blocked: false };
   }
   const rawHistories = Array.isArray(parsed.histories) ? parsed.histories : [];
@@ -191,12 +216,36 @@ function readLibraryFile() {
       unique.set(key, mergeDuplicateHistory(unique.get(key), record));
     } else unique.set(key, record);
   });
+  const invalidSnippets = [];
+  const validSnippets = [];
+  const seenSnippetIds = new Set();
+  let snippetsChanged = false;
+  const rawSnippets = Array.isArray(parsed.snippets) ? parsed.snippets : [];
+  rawSnippets.forEach((item) => {
+    const normalized = normalizeSnippetRecord(item);
+    if (!normalized || seenSnippetIds.has(normalized.id)) invalidSnippets.push(item);
+    else {
+      seenSnippetIds.add(normalized.id);
+      validSnippets.push(normalized);
+      if (JSON.stringify(item) !== JSON.stringify(normalized)) snippetsChanged = true;
+    }
+  });
+  if (invalidSnippets.length) {
+    try {
+      const quarantineFile = appendLibraryQuarantine(invalidSnippets, 'snippets');
+      warnings.push({ kind: 'records-quarantined', recordType: 'snippets', count: invalidSnippets.length, file: quarantineFile });
+    } catch (_) {
+      blocked = true;
+      warnings.push({ kind: 'quarantine-failed', count: invalidSnippets.length });
+    }
+  }
   const data = {
     version: LIBRARY_VERSION,
     histories: sortHistories(Array.from(unique.values())),
-    snippets: Array.isArray(parsed.snippets) ? parsed.snippets : [],
+    snippets: sortSnippets(validSnippets),
   };
-  const needsRepair = invalid.length > 0 || mergedDuplicates || parsed.version !== LIBRARY_VERSION;
+  const needsRepair = invalid.length > 0 || mergedDuplicates || snippetsChanged
+    || invalidSnippets.length > 0 || parsed.version !== LIBRARY_VERSION;
   if (needsRepair && !blocked) {
     try {
       writeLibraryFile(data);
@@ -204,6 +253,7 @@ function readLibraryFile() {
       warnings.push({ kind: 'repair-write-failed' });
     }
   }
+  rememberLibraryWarnings(warnings);
   return { data, warnings, blocked };
 }
 function validateHistoryPayload(payload) {
@@ -273,7 +323,7 @@ function libraryHistoryList() {
     const data = loaded.data;
     const histories = data.histories.filter((item) => item && typeof item.id === 'string' && typeof item.code === 'string'
       && item.explanation && typeof item.explanation.content === 'string');
-    return { ok: true, histories, warnings: loaded.warnings };
+    return { ok: true, histories, warnings: consumeLibraryWarnings('histories', loaded.warnings) };
   } catch (err) {
     return { ok: false, histories: [], error: '读取本地历史失败' };
   }
@@ -313,6 +363,20 @@ function libraryHistoryDelete(payload) {
 }
 
 // D15 · local code snippets. A snippet is plain local text, never a project file.
+function parseSnippetTags(value) {
+  if (value === undefined || value === null) return { tags: [] };
+  if (!Array.isArray(value)) return { error: '标签必须是文本列表' };
+  const tags = [];
+  for (const item of value) {
+    if (typeof item !== 'string') return { error: '每个标签都必须是文本' };
+    const clean = item.trim();
+    if (!clean) return { error: '标签不能为空' };
+    if (clean.length > 24) return { error: '单个标签最多 24 个字符' };
+    if (!tags.includes(clean)) tags.push(clean);
+    if (tags.length > 12) return { error: '每条片段最多添加 12 个标签' };
+  }
+  return { tags };
+}
 function normalizeSnippetRecord(item) {
   if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
   const id = typeof item.id === 'string' ? item.id.trim() : '';
@@ -325,13 +389,9 @@ function normalizeSnippetRecord(item) {
   const createdAt = finiteLibraryTime(item.createdAt) || updatedAt;
   const lang = typeof item.lang === 'string' && item.lang.trim() ? item.lang.trim().slice(0, 32) : 'auto';
   const pinned = item.pinned === true;
-  const rawTags = Array.isArray(item.tags) ? item.tags : [];
-  const tags = [];
-  rawTags.forEach((tag) => {
-    if (typeof tag !== 'string') return;
-    const clean = tag.trim().slice(0, 24);
-    if (clean && !tags.includes(clean) && tags.length < 12) tags.push(clean);
-  });
+  const parsedTags = parseSnippetTags(item.tags);
+  if (parsedTags.error) return null;
+  const tags = parsedTags.tags;
   return {
     id,
     title,
@@ -360,7 +420,9 @@ function validateSnippetPayload(payload) {
   if (!code.trim()) return { error: '没有可保存的代码或选区' };
   if (code.length > LIBRARY_MAX_TEXT) return { error: '片段内容超过本地保存上限' };
   const lang = typeof p.lang === 'string' && p.lang.trim() ? p.lang.trim().slice(0, 32) : 'auto';
-  return { snippet: { title, code, lang } };
+  const parsedTags = parseSnippetTags(p.tags);
+  if (parsedTags.error) return { error: parsedTags.error };
+  return { snippet: { title, code, lang, tags: parsedTags.tags } };
 }
 function librarySnippetList() {
   try {
@@ -374,7 +436,7 @@ function librarySnippetList() {
       seen.add(normalized.id);
       snippets.push(normalized);
     });
-    return { ok: true, snippets: sortSnippets(snippets), warnings: loaded.warnings };
+    return { ok: true, snippets: sortSnippets(snippets), warnings: consumeLibraryWarnings('snippets', loaded.warnings) };
   } catch (_) {
     return { ok: false, snippets: [], error: '读取本地片段失败' };
   }
@@ -384,13 +446,13 @@ function librarySnippetSave(payload) {
     const checked = validateSnippetPayload(payload);
     if (checked.error) return { ok: false, error: checked.error };
     const loaded = readLibraryFile();
-    if (loaded.blocked) return { ok: false, error: '损坏的历史数据尚未隔离，未写入新片段' };
+    if (loaded.blocked) return { ok: false, error: '损坏的本地数据尚未隔离，未写入新片段' };
     const data = loaded.data;
     const now = Date.now();
     const record = {
       id: 's_' + now.toString(36) + '_' + crypto.randomBytes(4).toString('hex'),
       ...checked.snippet,
-      tags: [],
+      tags: checked.snippet.tags,
       pinned: false,
       pinnedAt: null,
       createdAt: now,
@@ -403,6 +465,63 @@ function librarySnippetSave(payload) {
     return { ok: true, record, warnings: loaded.warnings };
   } catch (_) {
     return { ok: false, error: '本地保存失败，未写入片段' };
+  }
+}
+function librarySnippetUpdate(payload) {
+  try {
+    const id = payload && typeof payload.id === 'string' ? payload.id : '';
+    const loaded = readLibraryFile();
+    if (loaded.blocked) return { ok: false, error: '损坏的本地数据尚未隔离，未修改片段' };
+    const record = loaded.data.snippets.find((item) => item.id === id);
+    if (!record) return { ok: false, error: '没有找到这条片段' };
+    const checked = validateSnippetPayload({
+      title: payload.title,
+      code: record.code,
+      lang: record.lang,
+      tags: payload.tags,
+    });
+    if (checked.error) return { ok: false, error: checked.error };
+    record.title = checked.snippet.title;
+    record.tags = checked.snippet.tags;
+    record.updatedAt = Math.max(Date.now(), record.updatedAt + 1);
+    loaded.data.snippets = sortSnippets(loaded.data.snippets);
+    writeLibraryFile(loaded.data);
+    return { ok: true, record, warnings: loaded.warnings };
+  } catch (_) {
+    return { ok: false, error: '本地保存失败，片段未修改' };
+  }
+}
+function librarySnippetSetPinned(payload) {
+  try {
+    const id = payload && typeof payload.id === 'string' ? payload.id : '';
+    const pinned = !!(payload && payload.pinned);
+    const loaded = readLibraryFile();
+    if (loaded.blocked) return { ok: false, error: '损坏的本地数据尚未隔离，未修改片段置顶' };
+    const record = loaded.data.snippets.find((item) => item.id === id);
+    if (!record) return { ok: false, error: '没有找到这条片段' };
+    if (record.pinned !== pinned) {
+      record.pinned = pinned;
+      record.pinnedAt = pinned ? Date.now() : null;
+      loaded.data.snippets = sortSnippets(loaded.data.snippets);
+      writeLibraryFile(loaded.data);
+    }
+    return { ok: true, record, warnings: loaded.warnings };
+  } catch (_) {
+    return { ok: false, error: '本地保存失败，片段置顶状态未改变' };
+  }
+}
+function librarySnippetDelete(payload) {
+  try {
+    const id = payload && typeof payload.id === 'string' ? payload.id : '';
+    const loaded = readLibraryFile();
+    if (loaded.blocked) return { ok: false, error: '损坏的本地数据尚未隔离，未删除片段' };
+    const before = loaded.data.snippets.length;
+    loaded.data.snippets = loaded.data.snippets.filter((item) => item.id !== id);
+    if (loaded.data.snippets.length === before) return { ok: false, error: '没有找到这条片段' };
+    writeLibraryFile(loaded.data);
+    return { ok: true, id, warnings: loaded.warnings };
+  } catch (_) {
+    return { ok: false, error: '本地删除失败，片段未改变' };
   }
 }
 
@@ -1676,8 +1795,11 @@ ipcMain.handle('library:history:list', () => libraryHistoryList());
 ipcMain.handle('library:history:save', (_evt, payload) => libraryHistorySave(payload));
 ipcMain.handle('library:history:pin', (_evt, payload) => libraryHistorySetPinned(payload));
 ipcMain.handle('library:history:delete', (_evt, payload) => libraryHistoryDelete(payload));
-ipcMain.handle('library:snippet:list', () => librarySnippetList());
-ipcMain.handle('library:snippet:save', (_evt, payload) => librarySnippetSave(payload));
+  ipcMain.handle('library:snippet:list', () => librarySnippetList());
+  ipcMain.handle('library:snippet:save', (_evt, payload) => librarySnippetSave(payload));
+  ipcMain.handle('library:snippet:update', (_evt, payload) => librarySnippetUpdate(payload));
+  ipcMain.handle('library:snippet:pin', (_evt, payload) => librarySnippetSetPinned(payload));
+  ipcMain.handle('library:snippet:delete', (_evt, payload) => librarySnippetDelete(payload));
 
 ipcMain.handle('config:get', () => publicConfig());
 

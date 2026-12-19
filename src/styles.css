@@ -1998,3 +1998,42 @@ a:hover { text-decoration: underline; }
   .snippet-actions { align-items: flex-start; flex-direction: column; }
   .snippet-card-head { align-items: flex-start; flex-direction: column; }
 }
+
+/* Day 16 · snippet organization: tags, combined filters, pin and two-step delete. */
+.snippet-status[data-kind="warn"] { color: #f4d68f; }
+.snippet-toolbar { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line-soft); border-radius: 11px; background: rgba(8, 15, 32, 0.38); }
+.snippet-search-field { display: flex; flex-direction: column; gap: 5px; }
+.snippet-search-field > span, .snippet-filter-label { color: var(--faint); font-size: 10px; }
+.snippet-search-field input { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 8px; outline: none; background: rgba(3, 8, 20, 0.52); color: var(--text); font-size: 11px; }
+.snippet-search-field input:focus { border-color: rgba(125, 211, 252, 0.58); box-shadow: 0 0 0 2px rgba(125, 211, 252, 0.1); }
+.snippet-filter-block { margin-top: 9px; }
+.snippet-tag-filters { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; min-height: 23px; align-items: center; }
+.snippet-filter-empty { color: var(--faint); font-size: 10px; }
+.snippet-tag-filter { padding: 3px 8px; border: 1px solid rgba(125, 211, 252, 0.2); border-radius: 999px; background: transparent; color: #9bd9f7; font-size: 10px; cursor: pointer; }
+.snippet-tag-filter:hover { background: rgba(125, 211, 252, 0.08); }
+.snippet-tag-filter[aria-pressed="true"] { border-color: rgba(125, 211, 252, 0.65); background: rgba(56, 132, 192, 0.4); color: #f1fbff; font-weight: 600; }
+.snippet-toolbar-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; }
+.snippet-filter-status { color: var(--muted); font-size: 10px; line-height: 1.5; }
+.snippet-small-btn { padding: 4px 8px; font-size: 10px; white-space: nowrap; }
+.snippet-small-btn.danger { border-color: rgba(248, 113, 113, 0.28); color: #fca5a5; background: rgba(248, 113, 113, 0.05); }
+.snippet-small-btn.danger:hover { background: rgba(248, 113, 113, 0.12); }
+.snippet-small-btn.danger.confirm { border-color: rgba(248, 113, 113, 0.72); background: rgba(185, 28, 28, 0.36); color: #fee2e2; font-weight: 600; }
+.snippet-small-btn:disabled, .snippet-btn:disabled { opacity: 0.48; cursor: default; }
+.snippet-warning { margin-top: 10px; padding: 9px 11px; border: 1px solid rgba(251, 191, 36, 0.32); border-radius: 9px; background: rgba(120, 74, 12, 0.2); color: #f4d68f; font-size: 10.5px; line-height: 1.65; }
+.snippet-card.pinned { border-color: rgba(251, 191, 36, 0.34); background: linear-gradient(135deg, rgba(72, 52, 18, 0.18), rgba(8, 15, 32, 0.5)); }
+.snippet-title-wrap { display: flex; align-items: center; min-width: 0; gap: 7px; }
+.snippet-pin-badge { flex: 0 0 auto; padding: 2px 7px; border: 1px solid rgba(251, 191, 36, 0.36); border-radius: 999px; color: #f4d68f; background: rgba(251, 191, 36, 0.08); font-size: 9.5px; }
+.snippet-card-tags { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 7px; }
+.snippet-card-tag { padding: 2px 7px; border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 999px; color: #b7c8e6; background: rgba(148, 163, 184, 0.06); font-size: 9.5px; }
+.snippet-card-tag.empty { border-color: transparent; background: transparent; color: var(--faint); padding-left: 0; }
+.snippet-manage { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 7px; }
+.snippet-manage-hint { color: var(--faint); font-size: 9.5px; line-height: 1.55; }
+.snippet-manage-buttons, .snippet-edit-buttons { display: flex; flex: 0 0 auto; gap: 5px; }
+.snippet-edit-form { display: flex; align-items: flex-end; gap: 7px; margin-top: 9px; padding: 9px 10px; border: 1px solid rgba(125, 211, 252, 0.28); border-radius: 9px; background: rgba(13, 31, 55, 0.52); }
+.snippet-edit-field { display: flex; flex: 1 1 0; flex-direction: column; gap: 4px; min-width: 0; color: var(--faint); font-size: 9.5px; }
+.snippet-edit-field input { width: 100%; min-width: 0; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--line-soft); border-radius: 7px; outline: none; background: rgba(3, 8, 20, 0.56); color: var(--text); font-size: 10.5px; }
+.snippet-edit-field input:focus { border-color: rgba(125, 211, 252, 0.58); }
+@media (max-width: 1120px) {
+  .snippet-edit-form, .snippet-manage { align-items: stretch; flex-direction: column; }
+  .snippet-manage-buttons, .snippet-edit-buttons { align-self: flex-start; }
+}

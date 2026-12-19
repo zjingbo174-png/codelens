@@ -31,4 +31,7 @@ contextBridge.exposeInMainWorld('api', {
   libraryHistoryDelete: (id) => ipcRenderer.invoke('library:history:delete', { id }),
   librarySnippetList: () => ipcRenderer.invoke('library:snippet:list'),
   librarySnippetSave: (payload) => ipcRenderer.invoke('library:snippet:save', payload),
+  librarySnippetUpdate: (payload) => ipcRenderer.invoke('library:snippet:update', payload),
+  librarySnippetSetPinned: (payload) => ipcRenderer.invoke('library:snippet:pin', payload),
+  librarySnippetDelete: (payload) => ipcRenderer.invoke('library:snippet:delete', payload),
 });
