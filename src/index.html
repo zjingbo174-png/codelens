@@ -552,6 +552,20 @@
         <div class="field-hint" id="usageDetail"></div>
         <button class="btn ghost sm" id="btnUsageReset" type="button">清零本会话用量</button>
       </div>
+      <div class="usage-box diagnostic-box" id="diagnosticBox">
+        <div class="explain-prefs-head">
+          <strong>运行诊断</strong>
+          <span>仅记录环境状态和脱敏错误摘要，不记录代码、提示词或密钥；日志本地有容量上限。</span>
+        </div>
+        <div class="usage-summary" id="diagSummary">正在检查运行环境…</div>
+        <div class="field-hint" id="diagDetail"></div>
+        <div class="diag-actions">
+          <button class="btn ghost sm" id="btnDiagRefresh" type="button">刷新状态</button>
+          <button class="btn ghost sm" id="btnDiagOpenLogs" type="button">打开日志目录</button>
+          <button class="btn ghost sm" id="btnDiagExport" type="button">导出脱敏诊断包</button>
+        </div>
+        <div class="field-hint diag-status" id="diagStatus" role="status" aria-live="polite"></div>
+      </div>
       <div class="settings-note">
         <strong>本地模式</strong>：不填 Key 也能用「本地结构分析」，会列出函数、参数、变量和内置函数解释，但不会生成 AI 讲解与智能调试脚本。
       </div>

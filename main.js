@@ -18,6 +18,54 @@ const controllers = new Map();
 let mainWindow = null;
 
 // ---------------------------------------------------------------------------
+// D29: sanitized, size-bounded local diagnostics. Never log prompts, keys or
+// editor input; callers only pass event names and short error summaries.
+// ---------------------------------------------------------------------------
+const DIAG_LOG_MAX_BYTES = 64 * 1024;
+const DIAG_RING_MAX = 200;
+const diagRing = [];
+function sanitizeDiagnostic(value) {
+  let text = String(value == null ? '' : value).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+  text = text
+    .replace(/Bearer\s+[A-Za-z0-9._~+\/=-]+/gi, 'Bearer [REDACTED]')
+    .replace(/\bsk-[A-Za-z0-9_-]{4,}\b/g, 'sk-[REDACTED]')
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[JWT REDACTED]')
+    .replace(/((?:api[_-]?key|authorization|password|passwd|secret|access[_-]?token|refresh[_-]?token|token|密钥|密码|口令|令牌|私钥|用户输入)\s*["']?\s*[:：=是为]?\s*["']?)([^\s,，;；。"'}\]]+)/gi, '$1[REDACTED]')
+    .replace(/([?&](?:token|key|api_key|apikey|access_token|secret|password)=)[^&\s#]+/gi, '$1[REDACTED]')
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[EMAIL REDACTED]')
+    .replace(/\b1[3-9]\d{9}\b/g, '[PHONE REDACTED]');
+  return text.slice(0, 1200);
+}
+function diagLogDir() { return path.join(app.getPath('userData'), 'logs'); }
+function diagLogPath() { return path.join(diagLogDir(), 'codelens.log'); }
+function logEvent(level, event, detail) {
+  try {
+    const entry = { time: new Date().toISOString(), level: ['info', 'warn', 'error'].includes(level) ? level : 'info', event: sanitizeDiagnostic(event).slice(0, 80), detail: sanitizeDiagnostic(detail) };
+    diagRing.push(entry);
+    if (diagRing.length > DIAG_RING_MAX) diagRing.shift();
+    const dir = diagLogDir();
+    fs.mkdirSync(dir, { recursive: true });
+    const line = `[${entry.time}] [${entry.level.toUpperCase()}] ${entry.event}${entry.detail ? ' - ' + entry.detail : ''}\n`;
+    const active = diagLogPath();
+    let size = fs.existsSync(active) ? fs.statSync(active).size : 0;
+    if (size + Buffer.byteLength(line, 'utf8') > DIAG_LOG_MAX_BYTES) {
+      if (fs.existsSync(active)) {
+        try { fs.rmSync(active + '.1', { force: true }); } catch { /* best effort rotation */ }
+        fs.renameSync(active, active + '.1');
+      }
+      size = 0;
+    }
+    if (size + Buffer.byteLength(line, 'utf8') <= DIAG_LOG_MAX_BYTES) fs.appendFileSync(active, line, 'utf8');
+  } catch {
+    /* diagnostics must never break the requested action */
+  }
+}
+const rawConsoleError = console.error.bind(console);
+const rawConsoleWarn = console.warn.bind(console);
+console.error = (...args) => { logEvent('error', 'main.console.error', args.map((a) => a && a.message ? a.message : String(a)).join(' ')); rawConsoleError(...args); };
+console.warn = (...args) => { logEvent('warn', 'main.console.warn', args.map((a) => a && a.message ? a.message : String(a)).join(' ')); rawConsoleWarn(...args); };
+
+// ---------------------------------------------------------------------------
 // Local library (history and snippets; never leaves this device unless the
 // user explicitly inserts text back into the editor and asks AI about it).
 // ---------------------------------------------------------------------------
@@ -2291,6 +2339,7 @@ ipcMain.handle('ai:test', async (_evt, payload) => {
     });
     return { ok: true, reply: content.trim().slice(0, 40), config: publicConfig() };
   } catch (err) {
+    logEvent('error', 'ai.test', err && err.message ? err.message : 'connection failed');
     return { ok: false, error: err.message };
   } finally {
     config = saved;
@@ -2320,6 +2369,7 @@ ipcMain.handle('ai:chat', async (event, payload) => {
     });
     return { ok: true, content };
   } catch (err) {
+    if (!controller.signal.aborted) logEvent('error', 'ai.chat', err && err.message ? err.message : 'request failed');
     return { ok: false, error: err.message, code: err.code || 'ERROR' };
   } finally {
     if (requestId) controllers.delete(requestId);
@@ -2530,6 +2580,92 @@ ipcMain.handle('app:info', () => ({
   platform: process.platform,
   userData: app.getPath('userData'),
 }));
+
+async function buildDiagnostics() {
+  let python = null;
+  try { python = await detectPythonRuntime(); } catch { python = null; }
+  let encryption = false;
+  try { encryption = safeStorage.isEncryptionAvailable(); } catch { encryption = false; }
+  const publicState = config ? publicConfig() : { hasKey: false, presets: [] };
+  return {
+    schema: 1,
+    generatedAt: new Date().toISOString(),
+    app: {
+      name: '码镜 CodeLens',
+      version: app.getVersion(),
+      electron: process.versions.electron,
+      node: process.versions.node,
+      chromium: process.versions.chrome,
+      platform: process.platform,
+      arch: process.arch,
+    },
+    runtime: {
+      python: python ? { available: true, version: python.version, name: python.command || 'Python' } : { available: false, version: '', name: '' },
+      javascript: { available: true, version: process.versions.node, name: process.execPath ? 'Node/Electron runtime' : '' },
+      safeStorage: { available: encryption },
+    },
+    support: {
+      runAndTrace: ['python', 'javascript'],
+      ocr: ['tesseract', 'windows-ocr-fallback'],
+      localCodeAnalysis: true,
+    },
+    ai: { configured: !!publicState.hasKey, presetCount: (publicState.presets || []).length },
+    logs: {
+      maxFileBytes: DIAG_LOG_MAX_BYTES,
+      rotatedFiles: 1,
+      maxRingEntries: DIAG_RING_MAX,
+      recent: diagRing.slice(),
+    },
+  };
+}
+ipcMain.handle('diag:snapshot', () => buildDiagnostics());
+ipcMain.handle('diag:report', (_evt, payload) => {
+  const message = payload && typeof payload.message === 'string' ? payload.message : '';
+  if (message) logEvent('error', 'renderer.error', message);
+  return { ok: true };
+});
+ipcMain.handle('diag:open-logs', async () => {
+  try {
+    fs.mkdirSync(diagLogDir(), { recursive: true });
+    logEvent('info', 'diag.open-logs', 'opened local log directory');
+    if (process.env.CODELENS_D29_TEST !== '1') {
+      const err = await shell.openPath(diagLogDir());
+      if (err) return { ok: false, error: '无法打开日志目录，请检查文件管理器权限。' };
+    }
+    return { ok: true, path: diagLogDir() };
+  } catch {
+    return { ok: false, error: '无法打开日志目录。' };
+  }
+});
+ipcMain.handle('diag:export', async (_evt, options) => {
+  try {
+    const opts = options && typeof options === 'object' ? options : {};
+    const testMode = process.env.CODELENS_D29_TEST === '1' ? opts.testMode : '';
+    if (testMode === 'cancel') return { ok: false, canceled: true };
+    if (testMode === 'fail') return { ok: false, error: '导出失败：目标文件无法写入。' };
+    let target = '';
+    if (process.env.CODELENS_D29_TEST === '1' && typeof opts.testPath === 'string' && opts.testPath) {
+      target = opts.testPath;
+    } else {
+      const win = BrowserWindow.getFocusedWindow() || mainWindow;
+      const result = await dialog.showSaveDialog(win, {
+        title: '导出脱敏诊断包',
+        defaultPath: `codelens-diagnostics-${new Date().toISOString().replace(/[:.]/g, '-')}.json`,
+        filters: [{ name: 'JSON', extensions: ['json'] }],
+      });
+      if (result.canceled || !result.filePath) return { ok: false, canceled: true };
+      target = result.filePath;
+    }
+    logEvent('info', 'diag.export', 'sanitized diagnostics exported');
+    const snapshot = await buildDiagnostics();
+    await fs.promises.mkdir(path.dirname(target), { recursive: true });
+    await fs.promises.writeFile(target, JSON.stringify(snapshot, null, 2), 'utf8');
+    return { ok: true, filePath: target, bytes: Buffer.byteLength(JSON.stringify(snapshot)), errors: snapshot.logs.recent.filter((e) => e.level === 'error').length };
+  } catch (err) {
+    logEvent('error', 'diag.export', err && err.message ? err.message : 'export failed');
+    return { ok: false, error: '导出失败，请检查目标位置是否可写。' };
+  }
+});
 
 // ---------------------------------------------------------------------------
 // Window

@@ -175,6 +175,7 @@ public class BinarySearch {
       'settingsModal', 'btnSettingsClose', 'btnSettingsCancel', 'btnSettingsSave',
       'explainPrefs', 'prefExamples', 'prefPlain', 'prefUsage', 'prefKeypoints', 'prefBrief', 'prefCustom', 'explainPrefsHint',
       'usageBox', 'priceInput', 'priceOutput', 'usageSummary', 'usageDetail', 'btnUsageReset',
+      'diagnosticBox', 'diagSummary', 'diagDetail', 'diagStatus', 'btnDiagRefresh', 'btnDiagOpenLogs', 'btnDiagExport',
       'setBase', 'setModel', 'setKey', 'keyState', 'keyHint', 'btnTestKey', 'btnClearKey',
       'presetBox', 'presetSelect', 'presetState', 'presetName', 'presetHint', 'btnPresetActivate', 'btnPresetSave',
       'btnFetchModels', 'modelListSelect', 'modelListStatus',
@@ -2691,6 +2692,63 @@ public class BinarySearch {
     dom.presetState.textContent = active ? `当前生效：${active.name} · ${active.apiBase}` : '可保存多套接口地址、模型与密钥，切换只影响后续请求。';
   }
 
+  let latestDiagnostics = null;
+  function renderDiagnostics(snapshot) {
+    if (!snapshot || !snapshot.app) return;
+    const py = snapshot.runtime && snapshot.runtime.python || {};
+    const js = snapshot.runtime && snapshot.runtime.javascript || {};
+    const platform = ({ win32: 'Windows', darwin: 'macOS', linux: 'Linux' }[snapshot.app.platform] || snapshot.app.platform || '未知');
+    dom.diagSummary.textContent = `CodeLens v${snapshot.app.version} · Electron ${snapshot.app.electron} · ${platform} ${snapshot.app.arch || ''}`.trim();
+    const errors = (snapshot.logs && Array.isArray(snapshot.logs.recent) ? snapshot.logs.recent : []).filter((e) => e.level === 'error').length;
+    const pythonState = py.available ? `Python ${py.version || ''} 可用` : 'Python 未检测到';
+    const jsState = js.available ? `JavaScript ${js.version || ''} 可用` : 'JavaScript 不可用';
+    dom.diagDetail.textContent = `运行支持：${pythonState} · ${jsState} · ${snapshot.ai && snapshot.ai.configured ? 'AI 已配置' : '本地模式（未配置 AI）'} · 凭据加密${snapshot.runtime && snapshot.runtime.safeStorage && snapshot.runtime.safeStorage.available ? '可用' : '不可用'} · 近期错误 ${errors} 条 · 单个日志上限 ${Math.round((snapshot.logs && snapshot.logs.maxFileBytes || 0) / 1024)} KB，保留 1 份轮转。`;
+  }
+  async function refreshDiagnostics() {
+    try {
+      latestDiagnostics = await window.api.diagnosticsSnapshot();
+      renderDiagnostics(latestDiagnostics);
+      return latestDiagnostics;
+    } catch {
+      dom.diagSummary.textContent = '暂时无法读取运行环境状态。';
+      dom.diagDetail.textContent = '';
+      return null;
+    }
+  }
+  async function openLogDirectory() {
+    dom.btnDiagOpenLogs.disabled = true;
+    try {
+      const result = await window.api.openLogDir();
+      dom.diagStatus.className = result && result.ok ? 'field-hint diag-status' : 'field-hint diag-status error';
+      dom.diagStatus.textContent = result && result.ok ? `已打开本地日志目录：${result.path || ''}` : ((result && result.error) || '无法打开日志目录。');
+    } catch {
+      dom.diagStatus.className = 'field-hint diag-status error';
+      dom.diagStatus.textContent = '无法打开日志目录，请检查系统权限。';
+    } finally { dom.btnDiagOpenLogs.disabled = false; }
+  }
+  async function exportDiagnostics(options) {
+    dom.btnDiagExport.disabled = true;
+    dom.diagStatus.className = 'field-hint diag-status';
+    dom.diagStatus.textContent = '正在整理脱敏诊断包…';
+    try {
+      const result = await window.api.diagnosticsExport(options || {});
+      if (result && result.ok) {
+        dom.diagStatus.textContent = `诊断包已导出（${result.bytes || 0} 字节，${result.errors || 0} 条错误记录）。密钥、授权头与敏感输入已脱敏。`;
+        await refreshDiagnostics();
+      } else if (result && result.canceled) {
+        dom.diagStatus.textContent = '已取消导出，没有写入文件。';
+      } else {
+        dom.diagStatus.className = 'field-hint diag-status error';
+        dom.diagStatus.textContent = (result && result.error) || '导出失败，请检查目标位置是否可写。';
+      }
+      return result;
+    } catch {
+      dom.diagStatus.className = 'field-hint diag-status error';
+      dom.diagStatus.textContent = '导出失败，应用仍可继续使用。';
+      return { ok: false, error: '导出失败' };
+    } finally { dom.btnDiagExport.disabled = false; }
+  }
+
   async function openSettings() {
     renderPresetOptions();
     dom.presetName.value = '';
@@ -2722,6 +2780,9 @@ public class BinarySearch {
     dom.priceInput.value = pricing.inputPerMillion == null ? '' : String(pricing.inputPerMillion);
     dom.priceOutput.value = pricing.outputPerMillion == null ? '' : String(pricing.outputPerMillion);
     renderUsage();
+    dom.diagStatus.textContent = '';
+    dom.diagStatus.className = 'field-hint diag-status';
+    void refreshDiagnostics();
     dom.explainPrefsHint.textContent = state.config.hasKey
       ? '保存设置时一并保存；下一次 AI 讲解会带上所选偏好。'
       : '当前是本地无 Key 模式：偏好会保存，但不会调用 AI，也不会声称已应用 AI 偏好。';
@@ -3533,6 +3594,9 @@ public class BinarySearch {
     dom.btnSettingsCancel.addEventListener('click', closeSettings);
     dom.btnSettingsSave.addEventListener('click', saveSettings);
     dom.btnUsageReset.addEventListener('click', resetUsage);
+    dom.btnDiagRefresh.addEventListener('click', () => { refreshDiagnostics(); });
+    dom.btnDiagOpenLogs.addEventListener('click', openLogDirectory);
+    dom.btnDiagExport.addEventListener('click', () => { exportDiagnostics(); });
     dom.btnTestKey.addEventListener('click', testConnection);
     dom.btnPresetActivate.addEventListener('click', activateSelectedPreset);
     dom.btnPresetSave.addEventListener('click', saveNewPreset);
@@ -3715,15 +3779,21 @@ public class BinarySearch {
       applySnippet,
       AI,
       cleanErr,
+      refreshDiagnostics,
+      exportDiagnostics,
+      openLogDirectory,
     };
     if (window.CodeLensV2 && window.CodeLensV2.init) window.CodeLensV2.init(window.CodeLensHost);
   }
 
   window.addEventListener('error', (e) => {
     console.error('RENDER ERROR:', e.message, e.filename + ':' + e.lineno);
+    if (window.api && window.api.reportDiagnosticError) window.api.reportDiagnosticError(`render error: ${e.message || 'unknown'}`).catch(() => {});
   });
   window.addEventListener('unhandledrejection', (e) => {
     console.error('UNHANDLED REJECTION:', e.reason && (e.reason.stack || e.reason.message || e.reason));
+    const summary = e.reason && (e.reason.message || e.reason.stack || e.reason);
+    if (window.api && window.api.reportDiagnosticError) window.api.reportDiagnosticError(`unhandled rejection: ${summary || 'unknown'}`).catch(() => {});
   });
 
   // A project change invalidates the visible AI background badge immediately. The next AI

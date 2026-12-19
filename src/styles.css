@@ -2297,3 +2297,10 @@ button.fold-toggle:hover, button.fold-toggle:focus-visible { color: var(--accent
 .usage-summary { margin-bottom: 5px; color: #bae6fd; font-size: 12px; font-weight: 600; line-height: 1.7; }
 .usage-box .btn { margin-top: 7px; }
 @media (max-width: 720px) { .usage-prices { grid-template-columns: 1fr; } }
+
+/* D29 local runtime diagnostics and sanitized export */
+.diagnostic-box { border-color: rgba(103, 232, 249, 0.26); }
+.diag-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 9px; }
+.diag-actions .btn { margin-top: 0; }
+.diag-status { min-height: 16px; margin-top: 8px; color: #99f6e4; overflow-wrap: anywhere; }
+.diag-status.error { color: #fca5a5; }
