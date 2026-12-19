@@ -539,6 +539,19 @@
         <input id="prefCustom" class="input" type="text" maxlength="160" placeholder="例如：多用生活类比；每个函数先给一句用途" autocomplete="off" />
         <span class="field-hint" id="explainPrefsHint">保存设置时一并保存；下一次 AI 讲解会带上所选偏好。</span>
       </div>
+      <div class="usage-box" id="usageBox">
+        <div class="explain-prefs-head">
+          <strong>本会话用量与参考费用</strong>
+          <span>只统计本次打开应用后模型服务实际返回的 token；用量不落盘，单价保存后立即重算。</span>
+        </div>
+        <div class="usage-prices">
+          <label>输入单价（元 / 百万 token）<input id="priceInput" class="input" type="number" min="0" step="0.0001" placeholder="未设置" autocomplete="off" /></label>
+          <label>输出单价（元 / 百万 token）<input id="priceOutput" class="input" type="number" min="0" step="0.0001" placeholder="未设置" autocomplete="off" /></label>
+        </div>
+        <div class="usage-summary" id="usageSummary"></div>
+        <div class="field-hint" id="usageDetail"></div>
+        <button class="btn ghost sm" id="btnUsageReset" type="button">清零本会话用量</button>
+      </div>
       <div class="settings-note">
         <strong>本地模式</strong>：不填 Key 也能用「本地结构分析」，会列出函数、参数、变量和内置函数解释，但不会生成 AI 讲解与智能调试脚本。
       </div>

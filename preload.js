@@ -19,6 +19,11 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('ai:delta', handler);
     return () => ipcRenderer.removeListener('ai:delta', handler);
   },
+  onUsage: (callback) => {
+    const handler = (_event, data) => callback(data);
+    ipcRenderer.on('ai:usage', handler);
+    return () => ipcRenderer.removeListener('ai:usage', handler);
+  },
   ocr: (dataUrl) => ipcRenderer.invoke('ocr:recognize', dataUrl),
   warmOcr: () => ipcRenderer.invoke('ocr:warm'),
   readClipboardImage: () => ipcRenderer.invoke('clipboard:read-image'),

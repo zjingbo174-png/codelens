@@ -2288,3 +2288,12 @@ button.fold-toggle:hover, button.fold-toggle:focus-visible { color: var(--accent
   .graph-columns { grid-template-columns: 1fr; }
   .graph-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* D28 路 local session usage and user-configured reference pricing */
+.usage-box { margin-top: 12px; padding: 13px 14px; border: 1px solid rgba(125, 211, 252, 0.2); border-radius: 12px; background: rgba(8, 20, 38, 0.72); }
+.usage-prices { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 10px 0; }
+.usage-prices label { display: flex; flex-direction: column; gap: 5px; color: var(--muted); font-size: 10px; }
+.usage-prices .input { width: 100%; box-sizing: border-box; }
+.usage-summary { margin-bottom: 5px; color: #bae6fd; font-size: 12px; font-weight: 600; line-height: 1.7; }
+.usage-box .btn { margin-top: 7px; }
+@media (max-width: 720px) { .usage-prices { grid-template-columns: 1fr; } }

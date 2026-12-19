@@ -611,6 +611,16 @@ function cleanPresetText(value, max, fallback = '') {
   return String(value == null ? '' : value).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) || fallback;
 }
 
+function normalizePricing(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const price = (v) => {
+    if (v === '' || v == null) return null;
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 && n <= 1000000 ? n : null;
+  };
+  return { inputPerMillion: price(src.inputPerMillion), outputPerMillion: price(src.outputPerMillion) };
+}
+
 function normalizePreset(raw, idFallback = '') {
   const src = raw && typeof raw === 'object' ? raw : {};
   return {
@@ -648,6 +658,7 @@ function loadConfig() {
     keyCleared: !!raw.keyCleared,
     firstRunDone: !!raw.firstRunDone,
     explainPrefs: normalizeExplainPrefs(raw.explainPrefs),
+    pricing: normalizePricing(raw.pricing),
     activePresetId: cleanPresetText(raw.activePresetId, 64),
     presets: [],
   };
@@ -691,6 +702,7 @@ function persistConfig() {
           keyCleared: !!config.keyCleared,
           firstRunDone: true,
           explainPrefs: normalizeExplainPrefs(config.explainPrefs),
+          pricing: normalizePricing(config.pricing),
           activePresetId: config.activePresetId,
           presets: (config.presets || []).map((p) => ({ id: p.id, name: p.name, apiBase: p.apiBase, model: p.model, apiKey: encryptKey(p.apiKey), keySource: p.keySource, keyCleared: !!p.keyCleared })),
         },
@@ -715,6 +727,7 @@ function publicConfig() {
     keyHint: key ? 'sk-••••••' : '',
     keySource: config.keySource,
     explainPrefs: normalizeExplainPrefs(config.explainPrefs),
+    pricing: normalizePricing(config.pricing),
     activePresetId: config.activePresetId,
     presets: (config.presets || []).map(publicPreset),
     encryption: (() => {
@@ -800,7 +813,18 @@ async function listModelsFrom(input) {
   }
 }
 
-async function callChat({ messages, json = false, stream = false, temperature = 0.3, maxTokens = 4096, onDelta = null, signal }) {
+function normalizeUsage(raw) {
+  if (!raw || typeof raw !== 'object') return { known: false, inputTokens: null, outputTokens: null, totalTokens: null };
+  const pick = (a, b) => (Number.isFinite(Number(a)) ? Number(a) : (Number.isFinite(Number(b)) ? Number(b) : null));
+  const inputTokens = pick(raw.prompt_tokens, raw.input_tokens);
+  const outputTokens = pick(raw.completion_tokens, raw.output_tokens);
+  if (inputTokens == null || outputTokens == null || inputTokens < 0 || outputTokens < 0) {
+    return { known: false, inputTokens: null, outputTokens: null, totalTokens: null };
+  }
+  return { known: true, inputTokens, outputTokens, totalTokens: pick(raw.total_tokens, inputTokens + outputTokens) };
+}
+
+async function callChat({ messages, json = false, stream = false, temperature = 0.3, maxTokens = 4096, onDelta = null, onUsage = null, signal }) {
   if (!config.apiKey) {
     const err = new Error('NO_KEY');
     err.code = 'NO_KEY';
@@ -815,6 +839,7 @@ async function callChat({ messages, json = false, stream = false, temperature = 
     stream: !!stream,
   };
   if (json) body.response_format = { type: 'json_object' };
+  if (stream) body.stream_options = { include_usage: true };
 
   const timeout = setTimeout(() => {
     try {
@@ -862,6 +887,7 @@ async function callChat({ messages, json = false, stream = false, temperature = 
       const data = await res.json();
       const content = data?.choices?.[0]?.message?.content || '';
       if (!content) throw new Error('模型返回了空内容，请重试。');
+      if (onUsage) onUsage(normalizeUsage(data?.usage));
       return content;
     }
 
@@ -869,6 +895,7 @@ async function callChat({ messages, json = false, stream = false, temperature = 
     const decoder = new TextDecoder();
     let buffer = '';
     let full = '';
+    let usageRaw = null;
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -883,6 +910,7 @@ async function callChat({ messages, json = false, stream = false, temperature = 
           if (!payload || payload === '[DONE]') continue;
           try {
             const j = JSON.parse(payload);
+            if (j.usage && typeof j.usage === 'object') usageRaw = j.usage;
             const delta = j.choices?.[0]?.delta?.content || '';
             if (delta) {
               full += delta;
@@ -894,6 +922,7 @@ async function callChat({ messages, json = false, stream = false, temperature = 
         }
       }
     }
+    if (onUsage) onUsage(normalizeUsage(usageRaw));
     return full;
   } finally {
     clearTimeout(timeout);
@@ -2184,6 +2213,7 @@ ipcMain.handle('config:save', (_evt, payload) => {
     config.keyCleared = true;
   }
   if (p.explainPrefs && typeof p.explainPrefs === 'object') config.explainPrefs = normalizeExplainPrefs(p.explainPrefs);
+  if (p.pricing && typeof p.pricing === 'object') config.pricing = normalizePricing(p.pricing);
   syncActivePreset();
   const ok = persistConfig();
   return { ok, config: publicConfig() };
@@ -2283,6 +2313,9 @@ ipcMain.handle('ai:chat', async (event, payload) => {
       signal: controller.signal,
       onDelta: (text) => {
         if (!event.sender.isDestroyed()) event.sender.send('ai:delta', { requestId, text });
+      },
+      onUsage: (usage) => {
+        if (!event.sender.isDestroyed()) event.sender.send('ai:usage', { requestId, ...usage });
       },
     });
     return { ok: true, content };

@@ -109,6 +109,8 @@ public class BinarySearch {
     activeTab: 'overview',
     level: 'reader',
     explainPrefs: AI.normalizeExplainPrefs(null),
+    // Session-only metering: successful service-reported token counts, never estimates.
+    sessionUsage: { requests: [], unknown: 0 },
     config: { hasKey: false, apiBase: '', model: '', keyHint: '', keySource: '' },
     explain: { target: 'overall', content: '', status: 'idle', requestId: null, ai: false, cache: new Map(), seq: 0 },
     trace: { target: 'overall', data: null, index: 0, playing: false, timer: null, speed: 1, sourceMode: 'auto', status: 'idle', cache: new Map(), hint: '', error: '', reqSeq: 0 },
@@ -172,6 +174,7 @@ public class BinarySearch {
       'dbgStepCode', 'dbgVars', 'dbgOutput', 'dbgTimeline', 'dbgResult', 'debugDot',
       'settingsModal', 'btnSettingsClose', 'btnSettingsCancel', 'btnSettingsSave',
       'explainPrefs', 'prefExamples', 'prefPlain', 'prefUsage', 'prefKeypoints', 'prefBrief', 'prefCustom', 'explainPrefsHint',
+      'usageBox', 'priceInput', 'priceOutput', 'usageSummary', 'usageDetail', 'btnUsageReset',
       'setBase', 'setModel', 'setKey', 'keyState', 'keyHint', 'btnTestKey', 'btnClearKey',
       'presetBox', 'presetSelect', 'presetState', 'presetName', 'presetHint', 'btnPresetActivate', 'btnPresetSave',
       'btnFetchModels', 'modelListSelect', 'modelListStatus',
@@ -2625,6 +2628,48 @@ public class BinarySearch {
   // -------------------------------------------------------------------------
   // 设置
   // -------------------------------------------------------------------------
+  function renderUsage() {
+    if (!dom.usageSummary) return;
+    const usage = state.sessionUsage;
+    const known = usage.requests;
+    const input = known.reduce((sum, r) => sum + r.inputTokens, 0);
+    const output = known.reduce((sum, r) => sum + r.outputTokens, 0);
+    if (!known.length && !usage.unknown) {
+      dom.usageSummary.textContent = '本会话尚无已完成的 AI 请求';
+      dom.usageDetail.textContent = '服务返回多少就记多少，不估算、不把缺失的用量当零。';
+      return;
+    }
+    if (!known.length) {
+      dom.usageSummary.textContent = `用量未知 ${usage.unknown} 次（服务未返回 token 用量）`;
+      dom.usageDetail.textContent = '不会把缺失的用量当作 0，也无法给出参考费用。';
+      return;
+    }
+    dom.usageSummary.textContent = `输入 ${input} tokens · 输出 ${output} tokens · 已核对 ${known.length} 次${usage.unknown ? ` · 用量未知 ${usage.unknown} 次` : ''}`;
+    const prices = state.config.pricing || {};
+    const ip = prices.inputPerMillion;
+    const op = prices.outputPerMillion;
+    if (ip == null || op == null) {
+      dom.usageDetail.textContent = '尚未设置输入与输出单价，费用未知。填写两项单价并保存后只做参考换算。';
+    } else if (usage.unknown) {
+      dom.usageDetail.textContent = '部分请求未返回用量，无法给出完整参考费用。可在下方清零本会话后重新核对。';
+    } else {
+      const cost = (input * ip + output * op) / 1000000;
+      dom.usageDetail.textContent = `按已保存单价估算：¥${cost.toFixed(6)}（输入 ¥${ip}/百万，输出 ¥${op}/百万）。仅作参考，实际以服务账单为准。`;
+    }
+  }
+
+  function recordAiUsage(event) {
+    const usage = state.sessionUsage;
+    if (!event || !event.known) usage.unknown += 1;
+    else usage.requests.push({ inputTokens: event.inputTokens, outputTokens: event.outputTokens, totalTokens: event.totalTokens });
+    renderUsage();
+  }
+
+  function resetUsage() {
+    state.sessionUsage = { requests: [], unknown: 0 };
+    renderUsage();
+  }
+
   async function loadConfig() {
     try {
       state.config = await window.api.getConfig();
@@ -2673,6 +2718,10 @@ public class BinarySearch {
     dom.prefKeypoints.checked = prefs.keypoints;
     dom.prefBrief.checked = prefs.brief;
     dom.prefCustom.value = prefs.custom;
+    const pricing = state.config.pricing || {};
+    dom.priceInput.value = pricing.inputPerMillion == null ? '' : String(pricing.inputPerMillion);
+    dom.priceOutput.value = pricing.outputPerMillion == null ? '' : String(pricing.outputPerMillion);
+    renderUsage();
     dom.explainPrefsHint.textContent = state.config.hasKey
       ? '保存设置时一并保存；下一次 AI 讲解会带上所选偏好。'
       : '当前是本地无 Key 模式：偏好会保存，但不会调用 AI，也不会声称已应用 AI 偏好。';
@@ -2794,6 +2843,21 @@ public class BinarySearch {
   }
 
   async function saveSettings() {
+    const price = (input, label) => {
+      const raw = input.value.trim();
+      if (!raw) return null;
+      const n = Number(raw);
+      if (!Number.isFinite(n) || n < 0 || n > 1000000) {
+        toast(`${label}单价无效：请输入 0 到 1000000 之间的数字，或留空表示未设置。`, 'err');
+        input.focus();
+        return undefined;
+      }
+      return n;
+    };
+    const inputPrice = price(dom.priceInput, '输入');
+    if (inputPrice === undefined) return;
+    const outputPrice = price(dom.priceOutput, '输出');
+    if (outputPrice === undefined) return;
     const nextPrefs = AI.normalizeExplainPrefs({
       examples: dom.prefExamples.checked,
       plain: dom.prefPlain.checked,
@@ -2806,6 +2870,7 @@ public class BinarySearch {
       apiBase: dom.setBase.value.trim() || 'https://api.deepseek.com/v1',
       model: dom.setModel.value.trim() || 'deepseek-chat',
       explainPrefs: nextPrefs,
+      pricing: { inputPerMillion: inputPrice, outputPerMillion: outputPrice },
     };
     if (dom.setKey.value.trim()) payload.apiKey = dom.setKey.value.trim();
     const res = await window.api.saveConfig(payload);
@@ -3467,6 +3532,7 @@ public class BinarySearch {
     dom.btnSettingsClose.addEventListener('click', closeSettings);
     dom.btnSettingsCancel.addEventListener('click', closeSettings);
     dom.btnSettingsSave.addEventListener('click', saveSettings);
+    dom.btnUsageReset.addEventListener('click', resetUsage);
     dom.btnTestKey.addEventListener('click', testConnection);
     dom.btnPresetActivate.addEventListener('click', activateSelectedPreset);
     dom.btnPresetSave.addEventListener('click', saveNewPreset);
@@ -3572,6 +3638,7 @@ public class BinarySearch {
   // -------------------------------------------------------------------------
   async function init() {
     cacheDom();
+    if (window.api && window.api.onUsage) window.api.onUsage(recordAiUsage);
     buildLangSelect();
     bindEvents();
     await bindEditorComfort();
