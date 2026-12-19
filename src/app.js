@@ -677,7 +677,7 @@ public class BinarySearch {
   }
 
   function explainCacheKey(target) {
-    return `${state.codeHash}|${target}|${state.level}`;
+    return `${state.codeHash}|${target}|${state.level}|${state.explain.contextKey || ''}`;
   }
 
   function codeLineCount() {
@@ -927,7 +927,16 @@ public class BinarySearch {
     const loc = state.activeLine && String(state.explain.content || '').trim()
       ? `<span class="pill loc">第 ${state.activeLine} 行</span>`
       : '';
-    dom.explainMeta.innerHTML = `<span class="pill level">${level.icon} ${level.name}</span><span class="pill">${esc(target)}</span><span class="pill">${aiLabel}</span>${loc}${streaming}`;
+    const cm = state.config.hasKey ? state.explain.contextMeta : null;
+    let contextBadge = '';
+    if (cm) {
+      const parts = [`项目背景 ${cm.includedFiles}/${cm.totalFiles} 文件`];
+      if (cm.omittedFiles) parts.push(`省略 ${cm.omittedFiles} 文件`);
+      if (cm.omittedFunctions) parts.push(`省略 ${cm.omittedFunctions} 个函数摘要`);
+      if (cm.omittedCalls) parts.push(`省略 ${cm.omittedCalls} 条调用`);
+      contextBadge = `<span class="pill project-context-pill" id="projectContextMeta" title="最近一次 AI 讲解使用的只读项目背景；只含受限文件摘要与调用线索，不含源码注释或字符串正文">${esc(parts.join(' · '))}</span>`;
+    }
+    dom.explainMeta.innerHTML = `<span class="pill level">${level.icon} ${level.name}</span><span class="pill">${esc(target)}</span><span class="pill">${aiLabel}</span>${loc}${contextBadge}${streaming}`;
   }
 
   function notifyExplainCompleted(snapshot) {
@@ -963,6 +972,16 @@ public class BinarySearch {
       ai: false,
       content: '',
     };
+    // Build background at request time from the live in-memory project only. Once a project
+    // is closed its snapshot is gone, and the cache key changes so an old project's AI answer
+    // can never be silently reused for the single-file flow.
+    let projectContext = null;
+    if (state.config.hasKey && window.CodeLensProjectContext) {
+      try { projectContext = window.CodeLensProjectContext.build(); } catch (_) { projectContext = null; }
+    }
+    state.explain.contextKey = projectContext ? projectContext.signature : '';
+    state.explain.contextMeta = projectContext ? projectContext.meta : null;
+    state.explain.contextProjectId = projectContext ? projectContext.projectId : '';
     const key = explainCacheKey(state.explain.target);
     if (!options.force && state.explain.cache.has(key)) {
       const hit = state.explain.cache.get(key);
@@ -1010,6 +1029,7 @@ public class BinarySearch {
         target: state.explain.target,
         level: state.level,
         code: state.code,
+        projectContext: projectContext ? projectContext.prompt : '',
         onStart: (id) => { state.explain.requestId = id; },
         onDelta: (delta) => {
           acc += delta;
@@ -2539,6 +2559,19 @@ public class BinarySearch {
   });
   window.addEventListener('unhandledrejection', (e) => {
     console.error('UNHANDLED REJECTION:', e.reason && (e.reason.stack || e.reason.message || e.reason));
+  });
+
+  // A project change invalidates the visible AI background badge immediately. The next AI
+  // request rebuilds its own snapshot from whatever project is open at that moment.
+  document.addEventListener('codelens:project-rendered', (event) => {
+    const detail = event.detail || {};
+    const previous = state.explain.contextProjectId || '';
+    if (previous && (!detail.open || detail.id !== previous)) {
+      state.explain.contextKey = '';
+      state.explain.contextMeta = null;
+      state.explain.contextProjectId = '';
+      if (state.analysis) renderExplainMeta();
+    }
   });
 
   window.addEventListener('DOMContentLoaded', init);

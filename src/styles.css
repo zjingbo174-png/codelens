@@ -2040,6 +2040,9 @@ a:hover { text-decoration: underline; }
 
 /* D17 · read-only project workspace */
 .project-page { display: flex; flex-direction: column; gap: 12px; }
+/* The project page is flex (unlike ordinary block .tab-page); keep tab hiding authoritative. */
+.tab-page.project-page { display: none; }
+.tab-page.project-page.active { display: flex; }
 .project-hero { padding: 16px; border: 1px solid var(--line-soft); border-radius: 14px; background: linear-gradient(135deg, rgba(17, 38, 67, 0.8), rgba(8, 17, 34, 0.86)); }
 .project-eyebrow, .project-kicker { color: #7dd3fc; font-size: 9.5px; font-weight: 700; letter-spacing: 0.14em; }
 .project-hero-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-top: 4px; }
