@@ -176,6 +176,7 @@ public class BinarySearch {
       'explainPrefs', 'prefExamples', 'prefPlain', 'prefUsage', 'prefKeypoints', 'prefBrief', 'prefCustom', 'explainPrefsHint',
       'usageBox', 'priceInput', 'priceOutput', 'usageSummary', 'usageDetail', 'btnUsageReset',
       'diagnosticBox', 'diagSummary', 'diagDetail', 'diagStatus', 'btnDiagRefresh', 'btnDiagOpenLogs', 'btnDiagExport',
+      'updateBox', 'updateSummary', 'updateNotes', 'updateStatus', 'updateConfirm', 'btnUpdateCheck', 'btnUpdateDownload', 'btnUpdateInstall', 'btnUpdateConfirm', 'btnUpdateCancel',
       'setBase', 'setModel', 'setKey', 'keyState', 'keyHint', 'btnTestKey', 'btnClearKey',
       'presetBox', 'presetSelect', 'presetState', 'presetName', 'presetHint', 'btnPresetActivate', 'btnPresetSave',
       'btnFetchModels', 'modelListSelect', 'modelListStatus',
@@ -2749,6 +2750,84 @@ public class BinarySearch {
     } finally { dom.btnDiagExport.disabled = false; }
   }
 
+  let updateView = { status: 'idle', version: '', notes: '', assetUrl: '', error: '', manualRestart: false };
+  function updateVersionLabel() {
+    return (latestDiagnostics && latestDiagnostics.app && latestDiagnostics.app.version) || state.config.version || '当前版本';
+  }
+  function hasUnsavedWork() {
+    return !!(state.analysisStale || ((state.code || '').trim() && !state.analysis));
+  }
+  function renderUpdateState(next) {
+    updateView = { ...updateView, ...(next || {}) };
+    const u = updateView;
+    const current = updateVersionLabel();
+    const busy = ['checking', 'downloading'].includes(u.status);
+    dom.btnUpdateCheck.disabled = busy;
+    dom.btnUpdateDownload.hidden = !(u.status === 'available' || (u.status === 'error' && u.assetUrl));
+    dom.btnUpdateDownload.disabled = busy;
+    dom.btnUpdateDownload.textContent = u.status === 'error' && u.assetUrl ? '重试下载' : '下载更新';
+    dom.btnUpdateInstall.hidden = u.status !== 'ready';
+    dom.btnUpdateInstall.disabled = busy;
+    if (u.status !== 'ready') dom.updateConfirm.hidden = true;
+    dom.updateNotes.textContent = ['available', 'downloading', 'ready', 'installing'].includes(u.status) ? (u.notes || '') : '';
+    dom.updateStatus.className = 'field-hint diag-status' + (u.status === 'error' ? ' error' : '');
+    let summary = `当前版本 ${current} · 尚未检查更新。`;
+    let status = '';
+    if (u.status === 'checking') { summary = '正在检查更新…'; status = '正在联系受信任的发布源，不会影响当前编辑。'; }
+    else if (u.status === 'uptodate') { summary = `当前已是最新版本 v${u.version || current}。`; status = '没有可用更新；未下载或执行任何内容。'; }
+    else if (u.status === 'available') { summary = `发现新版本 v${u.version}（当前 ${current}）。`; status = '更新尚未下载；点击「下载更新」只保存并校验安装包，不会执行。'; }
+    else if (u.status === 'downloading') { summary = `正在下载并校验 v${u.version}…`; status = '下载在后台进行，编辑器仍可继续使用；校验通过前不会进入可安装状态。'; }
+    else if (u.status === 'ready') { summary = `v${u.version} 已下载并通过 SHA-256 校验，尚未安装。`; status = '需要你点击「确认安装更新…」并在下一步再次确认；应用不会自动关闭。'; }
+    else if (u.status === 'installing') { summary = `v${u.version} 已交由安装程序处理。`; status = '应用不会自动重启。请保存工作后手动关闭并重新打开；你的编辑未被清除。'; }
+    else if (u.status === 'error') { summary = '更新未完成，当前版本仍可正常使用。'; status = u.error || '更新失败，请稍后重试。'; }
+    dom.updateSummary.textContent = summary;
+    dom.updateStatus.textContent = status;
+  }
+  async function syncUpdateView() {
+    try { renderUpdateState(await window.api.updateState()); } catch { renderUpdateState({ status: 'error', error: '暂时无法读取更新状态，当前编辑未受影响。' }); }
+  }
+  async function checkForUpdates() {
+    renderUpdateState({ status: 'checking', version: '', notes: '', assetUrl: '', error: '' });
+    try {
+      const next = await window.api.updateCheck();
+      renderUpdateState(next);
+    } catch { renderUpdateState({ status: 'error', version: '', assetUrl: '', error: '检查更新失败，当前版本仍可使用。' }); }
+  }
+  async function downloadUpdate() {
+    renderUpdateState({ status: 'downloading', error: '' });
+    try {
+      const next = await window.api.updateDownload();
+      updateView = { ...updateView, ...next };
+      renderUpdateState(next);
+    } catch { renderUpdateState({ status: 'error', version: updateView.version, assetUrl: updateView.assetUrl, error: '下载更新失败，当前版本仍可使用。' }); }
+  }
+  function askToInstallUpdate() {
+    if (updateView.status !== 'ready') return;
+    dom.updateConfirm.hidden = false;
+    dom.updateStatus.className = 'field-hint diag-status';
+    dom.updateStatus.textContent = '请再次确认：只在准备好保存工作后安装，应用不会静默重启。';
+  }
+  async function confirmInstallUpdate() {
+    dom.btnUpdateConfirm.disabled = true;
+    try {
+      const result = await window.api.updateInstall({ confirmed: true, hasUnsaved: hasUnsavedWork() });
+      dom.updateConfirm.hidden = true;
+      if (result && result.state) renderUpdateState(result.state);
+      if (!result || !result.ok) {
+        dom.updateStatus.className = 'field-hint diag-status error';
+        dom.updateStatus.textContent = (result && result.error) || '无法安装更新，当前编辑未受影响。';
+      } else {
+        dom.updateStatus.textContent = '已确认并启动安装程序；应用不会自动重启，请先保存工作再手动关闭并重新打开。';
+      }
+      return result;
+    } catch {
+      dom.diagStatus.textContent = '';
+      dom.updateStatus.className = 'field-hint diag-status error';
+      dom.updateStatus.textContent = '无法安装更新，当前编辑未受影响。';
+      return { ok: false };
+    } finally { dom.btnUpdateConfirm.disabled = false; }
+  }
+
   async function openSettings() {
     renderPresetOptions();
     dom.presetName.value = '';
@@ -2783,6 +2862,8 @@ public class BinarySearch {
     dom.diagStatus.textContent = '';
     dom.diagStatus.className = 'field-hint diag-status';
     void refreshDiagnostics();
+    dom.updateConfirm.hidden = true;
+    void syncUpdateView();
     dom.explainPrefsHint.textContent = state.config.hasKey
       ? '保存设置时一并保存；下一次 AI 讲解会带上所选偏好。'
       : '当前是本地无 Key 模式：偏好会保存，但不会调用 AI，也不会声称已应用 AI 偏好。';
@@ -3597,6 +3678,15 @@ public class BinarySearch {
     dom.btnDiagRefresh.addEventListener('click', () => { refreshDiagnostics(); });
     dom.btnDiagOpenLogs.addEventListener('click', openLogDirectory);
     dom.btnDiagExport.addEventListener('click', () => { exportDiagnostics(); });
+    dom.btnUpdateCheck.addEventListener('click', () => { checkForUpdates(); });
+    dom.btnUpdateDownload.addEventListener('click', () => { downloadUpdate(); });
+    dom.btnUpdateInstall.addEventListener('click', askToInstallUpdate);
+    dom.btnUpdateConfirm.addEventListener('click', () => { confirmInstallUpdate(); });
+    dom.btnUpdateCancel.addEventListener('click', () => {
+      dom.updateConfirm.hidden = true;
+      dom.updateStatus.className = 'field-hint diag-status';
+      dom.updateStatus.textContent = '已取消安装，更新包不会执行。';
+    });
     dom.btnTestKey.addEventListener('click', testConnection);
     dom.btnPresetActivate.addEventListener('click', activateSelectedPreset);
     dom.btnPresetSave.addEventListener('click', saveNewPreset);
@@ -3782,6 +3872,12 @@ public class BinarySearch {
       refreshDiagnostics,
       exportDiagnostics,
       openLogDirectory,
+      checkForUpdates,
+      downloadUpdate,
+      askToInstallUpdate,
+      confirmInstallUpdate,
+      renderUpdateState,
+      hasUnsavedWork,
     };
     if (window.CodeLensV2 && window.CodeLensV2.init) window.CodeLensV2.init(window.CodeLensHost);
   }

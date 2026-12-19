@@ -2668,6 +2668,138 @@ ipcMain.handle('diag:export', async (_evt, options) => {
 });
 
 // ---------------------------------------------------------------------------
+// D30: explicit, user-triggered update check. Production accepts only the
+// official GitHub release API and GitHub-hosted assets; test feeds are local.
+// Nothing starts automatically and no update ever closes the editor for you.
+// ---------------------------------------------------------------------------
+const OFFICIAL_UPDATE_FEED = 'https://api.github.com/repos/zjingbo174-png/codelens/releases/latest';
+const UPDATE_TEST_ENABLED = process.env.CODELENS_D30_TEST === '1';
+const UPDATE_CHECK_TIMEOUT_MS = UPDATE_TEST_ENABLED ? 700 : 8000;
+const UPDATE_MAX_BYTES = 300 * 1024 * 1024;
+let updateState = { status: 'idle', version: '', notes: '', assetUrl: '', assetName: '', assetSha256: '', assetSize: 0, error: '', filePath: '', manualRestart: false, confirmed: false };
+function updateFeedUrl() {
+  if (UPDATE_TEST_ENABLED && process.env.CODELENS_D30_FEED) return process.env.CODELENS_D30_FEED;
+  return OFFICIAL_UPDATE_FEED;
+}
+function parseUpdateUrl(raw) {
+  try { return new URL(raw); } catch { return null; }
+}
+function trustedUpdateFeed(raw) {
+  const u = parseUpdateUrl(raw);
+  if (!u) return false;
+  if (UPDATE_TEST_ENABLED && process.env.CODELENS_D30_FEED) {
+    const test = parseUpdateUrl(process.env.CODELENS_D30_FEED);
+    return !!test && u.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(u.hostname) && u.origin === test.origin;
+  }
+  return u.protocol === 'https:' && u.hostname === 'api.github.com' && u.pathname === '/repos/zjingbo174-png/codelens/releases/latest';
+}
+function trustedAssetUrl(raw) {
+  const u = parseUpdateUrl(raw);
+  if (!u) return false;
+  if (UPDATE_TEST_ENABLED && process.env.CODELENS_D30_FEED) {
+    const test = parseUpdateUrl(process.env.CODELENS_D30_FEED);
+    return !!test && u.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(u.hostname) && u.origin === test.origin;
+  }
+  return u.protocol === 'https:' && ['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com'].includes(u.hostname);
+}
+function compareSemver(a, b) {
+  const pa = String(a || '').replace(/^v/i, '').match(/^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/);
+  const pb = String(b || '').replace(/^v/i, '').match(/^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/);
+  if (!pa || !pb) return 0;
+  for (let i = 1; i <= 3; i++) { const d = Number(pa[i]) - Number(pb[i]); if (d) return d > 0 ? 1 : -1; }
+  return 0;
+}
+async function fetchUpdateWithTimeout(url, timeout) {
+  const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), timeout);
+  try { return await net.fetch(url, { signal: controller.signal, headers: { 'Accept': 'application/json, application/octet-stream', 'Cache-Control': 'no-cache' } }); }
+  finally { clearTimeout(timer); }
+}
+ipcMain.handle('updates:state', () => ({ ...updateState }));
+ipcMain.handle('updates:check', async () => {
+  updateState = { status: 'checking', version: '', notes: '', assetUrl: '', assetName: '', assetSha256: '', assetSize: 0, error: '', filePath: '', manualRestart: false, confirmed: false };
+  try {
+    const feed = updateFeedUrl();
+    if (!trustedUpdateFeed(feed)) throw new Error('更新源不在受信任列表内，已拒绝检查。');
+    let response;
+    try { response = await fetchUpdateWithTimeout(feed, UPDATE_CHECK_TIMEOUT_MS); }
+    catch (err) { throw new Error(err && err.name === 'AbortError' ? '检查更新超时，请稍后重试；当前编辑未受影响。' : '无法连接更新源，请检查网络后重试。'); }
+    if (!response.ok) throw new Error(`更新源返回错误（HTTP ${response.status}），当前版本未改变。`);
+    const text = await response.text();
+    if (text.length > 256 * 1024) throw new Error('更新元数据过大，已拒绝读取。');
+    let data; try { data = JSON.parse(text); } catch { throw new Error('更新源返回了无法识别的信息，请稍后重试。'); }
+    const version = String(data.version || data.tag_name || '').trim().replace(/^v/i, '');
+    if (!/^\d+\.\d+\.\d+(?:[-+].*)?$/.test(version)) throw new Error('更新信息缺少有效的版本号。');
+    const current = app.getVersion();
+    if (compareSemver(version, current) <= 0) {
+      updateState = { ...updateState, status: 'uptodate', version, notes: '', error: '' };
+      return { ...updateState };
+    }
+    const rawAssets = Array.isArray(data.assets) ? data.assets : (data.file ? [data.file] : []);
+    const asset = rawAssets.find((a) => a && typeof a === 'object' && (a.name || a.browser_download_url || a.url)) || {};
+    const rawUrl = asset.browser_download_url || asset.url || data.downloadUrl || '';
+    const digest = String(asset.sha256 || asset.digest || '').replace(/^sha256:/i, '').trim().toLowerCase();
+    updateState = {
+      status: 'available', version, notes: String(data.notes || data.body || '').slice(0, 1200), error: '', filePath: '', manualRestart: false, confirmed: false,
+      assetUrl: rawUrl, assetName: String(asset.name || `codelens-${version}.exe`).replace(/[^\w.\-]/g, '_').slice(0, 120), assetSha256: /^[a-f0-9]{64}$/.test(digest) ? digest : '', assetSize: Number.isFinite(Number(asset.size)) ? Number(asset.size) : 0,
+    };
+    return { ...updateState };
+  } catch (err) {
+    updateState = { ...updateState, status: 'error', error: err && err.message ? err.message : '检查更新失败，当前版本仍可使用。' };
+    logEvent('warn', 'updates.check', updateState.error);
+    return { ...updateState };
+  }
+});
+ipcMain.handle('updates:download', async () => {
+  if (updateState.status !== 'available') return { ...updateState, error: updateState.error || '请先检查更新，再下载已核实的新版本。' };
+  if (!trustedAssetUrl(updateState.assetUrl)) { updateState = { ...updateState, status: 'error', error: '更新包地址不在受信任范围，已拒绝下载。' }; return { ...updateState }; }
+  if (!updateState.assetSha256) { updateState = { ...updateState, status: 'error', error: '更新包缺少校验值，已拒绝下载和安装。' }; return { ...updateState }; }
+  updateState = { ...updateState, status: 'downloading', error: '', filePath: '', confirmed: false, manualRestart: false };
+  const folder = path.join(app.getPath('userData'), 'updates'); const target = path.join(folder, `${updateState.version}-${updateState.assetName}`); const partial = target + '.part';
+  try {
+    fs.mkdirSync(folder, { recursive: true });
+    let response;
+    try { response = await fetchUpdateWithTimeout(updateState.assetUrl, UPDATE_TEST_ENABLED ? 5000 : 120000); }
+    catch (err) { throw new Error(err && err.name === 'AbortError' ? '下载更新超时，请稍后重试；当前版本仍可使用。' : '下载失败，请检查网络后重试；当前版本仍可使用。'); }
+    if (!response.ok) throw new Error(`下载失败（HTTP ${response.status}），当前版本仍可使用。`);
+    const declared = Number(response.headers.get('content-length') || 0);
+    if (declared > UPDATE_MAX_BYTES) throw new Error('更新包超过 300 MB 上限，已拒绝下载。');
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (bytes.length > UPDATE_MAX_BYTES) throw new Error('更新包超过 300 MB 上限，已拒绝保存。');
+    if (!bytes.length) throw new Error('下载到的更新包为空，未安装任何内容。');
+    const actual = crypto.createHash('sha256').update(bytes).digest('hex');
+    if (actual !== updateState.assetSha256) { try { fs.rmSync(partial, { force: true }); } catch { /* no partial */ } throw new Error('更新包校验不一致，已丢弃下载内容，未安装任何内容。'); }
+    fs.writeFileSync(partial, bytes);
+    fs.renameSync(partial, target);
+    updateState = { ...updateState, status: 'ready', filePath: target, error: '', confirmed: false, manualRestart: true };
+    logEvent('info', 'updates.ready', `version ${updateState.version}, sha256 verified`);
+    return { ...updateState };
+  } catch (err) {
+    try { fs.rmSync(partial, { force: true }); } catch { /* no partial */ }
+    updateState = { ...updateState, status: 'error', error: err && err.message ? err.message : '下载更新失败，当前版本仍可使用。' };
+    return { ...updateState };
+  }
+});
+ipcMain.handle('updates:install', async (_evt, payload) => {
+  const opts = payload && typeof payload === 'object' ? payload : {};
+  if (opts.confirmed !== true) return { ok: false, error: '安装前需要你在应用内明确确认；应用不会静默安装或重启。', state: { ...updateState } };
+  if (opts.hasUnsaved === true) return { ok: false, error: '当前代码有尚未重新解析的修改，请先保存或导出你的工作，再确认安装更新。', state: { ...updateState } };
+  if (updateState.status !== 'ready' || !updateState.filePath || !fs.existsSync(updateState.filePath)) return { ok: false, error: '没有已下载并通过校验的更新包，不会安装任何内容。', state: { ...updateState } };
+  if (UPDATE_TEST_ENABLED) {
+    updateState = { ...updateState, status: 'installing', confirmed: true, manualRestart: true };
+    return { ok: true, simulated: true, restarting: false, manualRestart: true, state: { ...updateState } };
+  }
+  try {
+    const openError = await shell.openPath(updateState.filePath);
+    if (openError) throw new Error(openError);
+    updateState = { ...updateState, status: 'installing', confirmed: true, manualRestart: true };
+    return { ok: true, restarting: false, manualRestart: true, state: { ...updateState } };
+  } catch {
+    updateState = { ...updateState, error: '无法启动已下载的安装包，请检查系统权限；当前编辑仍保留。' };
+    return { ok: false, error: updateState.error, state: { ...updateState } };
+  }
+});
+
+// ---------------------------------------------------------------------------
 // Window
 // ---------------------------------------------------------------------------
 const CAPTURE_DIR = process.env.CODELENS_CAPTURE_DIR || '';

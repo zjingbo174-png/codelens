@@ -2304,3 +2304,8 @@ button.fold-toggle:hover, button.fold-toggle:focus-visible { color: var(--accent
 .diag-actions .btn { margin-top: 0; }
 .diag-status { min-height: 16px; margin-top: 8px; color: #99f6e4; overflow-wrap: anywhere; }
 .diag-status.error { color: #fca5a5; }
+
+/* D30 explicit update check, verified download and confirmation */
+.update-box { border-color: rgba(129, 140, 248, 0.28); }
+.update-confirm { margin-top: 9px; padding: 10px; border: 1px solid rgba(251, 191, 36, 0.35); border-radius: 9px; background: rgba(120, 74, 12, 0.14); }
+.update-confirm .btn.primary { background: linear-gradient(135deg, #60a5fa, #67e8f9); color: #07111f; border-color: transparent; }

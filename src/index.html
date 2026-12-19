@@ -566,6 +566,27 @@
         </div>
         <div class="field-hint diag-status" id="diagStatus" role="status" aria-live="polite"></div>
       </div>
+      <div class="usage-box update-box" id="updateBox">
+        <div class="explain-prefs-head">
+          <strong>检查更新</strong>
+          <span>仅在你点击时检查受信任的发布源；不会后台下载、静默安装或自动重启。</span>
+        </div>
+        <div class="usage-summary" id="updateSummary">尚未检查更新</div>
+        <div class="field-hint" id="updateNotes"></div>
+        <div class="diag-actions">
+          <button class="btn ghost sm" id="btnUpdateCheck" type="button">检查更新</button>
+          <button class="btn ghost sm" id="btnUpdateDownload" type="button" hidden>下载更新</button>
+          <button class="btn ghost sm" id="btnUpdateInstall" type="button" hidden>确认安装更新…</button>
+        </div>
+        <div class="update-confirm" id="updateConfirm" hidden>
+          <div class="field-hint">请先保存或导出你的工作。应用不会自动关闭；确认后只启动安装程序，仍需你手动重启完成更新。</div>
+          <div class="diag-actions">
+            <button class="btn primary sm" id="btnUpdateConfirm" type="button">确认安装并启动安装程序</button>
+            <button class="btn ghost sm" id="btnUpdateCancel" type="button">先不安装</button>
+          </div>
+        </div>
+        <div class="field-hint diag-status" id="updateStatus" role="status" aria-live="polite"></div>
+      </div>
       <div class="settings-note">
         <strong>本地模式</strong>：不填 Key 也能用「本地结构分析」，会列出函数、参数、变量和内置函数解释，但不会生成 AI 讲解与智能调试脚本。
       </div>
