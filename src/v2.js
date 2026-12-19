@@ -3,6 +3,7 @@
  * Day 2：当前步骤的单次问答（本地回答 / AI 流式回答、停止与可见错误）。
  * Day 3：按步骤保存在内存中的多轮对话、快捷提问与清空；切换步骤作废在途请求。
  * Day 4：真实运行主路径（本地 Python / JavaScript、stdin、stdout/stderr 与退出码）。
+ * Day 5：运行边界（超时、限额、停止）与旧结果隔离。
  * 其它 v2 能力由后续增量逐日接入，避免把未验收的半成品混入本文件。
  */
 (function () {
@@ -43,10 +44,22 @@
   const QA_QUICK_QUESTIONS = ['这一步在做什么？', '为什么要这样写？', '如果删掉会怎样？'];
   const QA_LIMIT_NOTE = '会话仅保存在本次讲解的内存中；切换步骤各自保留，重新讲解或刷新页面后清空。';
 
-  // Day 4：运行面板只提交当前代码、语言与 stdin；真实进程由主进程启动。
+  // Day 4–5：运行面板只提交当前代码、语言与 stdin；真实进程由主进程启动。
+  // 每次运行绑定发起时的「语言 + 代码 + stdin」快照；快照变化后旧结果立即失效。
   const runEl = {};
-  const run = { busy: false, seq: 0, status: 'idle', info: null, infoPromise: null };
+  const run = {
+    busy: false,
+    seq: 0,
+    status: 'idle',
+    info: null,
+    infoPromise: null,
+    requestId: '',
+    activeSignature: '',
+    terminalSignature: '',
+    cancelling: false,
+  };
   const RUN_LANGUAGES = ['python', 'javascript'];
+  let runRequestCounter = 0;
 
   function steps() {
     if (!host || typeof host.flowStepElements !== 'function') return [];
@@ -796,11 +809,44 @@
     runEl.stateText.textContent = text;
   }
 
+  function runLimits() {
+    const limits = (run.info && run.info.limits) || {};
+    const numberOr = (value, fallback) => Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : fallback;
+    return {
+      timeoutMs: numberOr(limits.timeoutMs, 8000),
+      maxOutputBytes: numberOr(limits.maxOutputBytes, 64 * 1024),
+      maxCodeChars: numberOr(limits.maxCodeChars, 200000),
+      maxInputChars: numberOr(limits.maxInputChars, 100000),
+      maxActive: numberOr(limits.maxActive, 3),
+    };
+  }
+
+  function formatRunBytes(bytes) {
+    return bytes % 1024 === 0 ? (bytes / 1024) + ' KiB' : bytes + ' B';
+  }
+
+  function currentRunSignature() {
+    const state = host && host.state ? host.state : {};
+    const code = String(state.code || '');
+    const input = runEl.stdin ? String(runEl.stdin.value || '') : '';
+    const digest = host && typeof host.hash === 'function'
+      ? host.hash(code) + '|' + host.hash(input)
+      : code.length + '|' + input.length;
+    return runLanguage() + '|' + digest + '|' + code.length + '|' + input.length;
+  }
+
+  function newRunRequestId() {
+    runRequestCounter += 1;
+    return 'run-' + Date.now().toString(36) + '-' + runRequestCounter.toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+  }
+
   function hideRunFeedback() {
     if (runEl.message) runEl.message.hidden = true;
     if (runEl.results) runEl.results.hidden = true;
     if (runEl.empty) runEl.empty.hidden = false;
     if (runEl.meta) runEl.meta.hidden = true;
+    if (runEl.stdoutTruncated) runEl.stdoutTruncated.hidden = true;
+    if (runEl.stderrTruncated) runEl.stderrTruncated.hidden = true;
   }
 
   function showRunMessage(text, kind) {
@@ -808,6 +854,17 @@
     runEl.message.textContent = text;
     runEl.message.dataset.kind = kind || 'error';
     runEl.message.hidden = false;
+  }
+
+  function updateRunButtons() {
+    if (!runEl.btn) return;
+    runEl.btn.disabled = !!run.busy;
+    runEl.btnText.textContent = run.busy ? '运行中…' : '运行代码';
+    if (runEl.stop) {
+      runEl.stop.hidden = !run.busy;
+      runEl.stop.disabled = !!run.cancelling;
+    }
+    if (runEl.stopText) runEl.stopText.textContent = run.cancelling ? '正在停止…' : '停止运行';
   }
 
   function renderRunIdentity() {
@@ -833,31 +890,114 @@
   }
 
   function loadRunInfo() {
-    if (run.info) return;
-    if (run.infoPromise) return;
+    if (run.info) return Promise.resolve(run.info);
+    if (run.infoPromise) return run.infoPromise;
     if (!window.api || typeof window.api.runInfo !== 'function') {
       runEl.runtimePill.textContent = '运行服务不可用';
-      return;
+      return Promise.resolve(null);
     }
     run.infoPromise = window.api.runInfo()
       .then((info) => { run.info = info; })
       .catch(() => {})
-      .then(() => { run.infoPromise = null; renderRunIdentity(); });
+      .then(() => {
+        run.infoPromise = null;
+        renderRunIdentity();
+        if (!run.busy && initialized) applyRunAvailability(false);
+      });
+    return run.infoPromise;
   }
 
-  // 打开运行页或切换语言时，对不支持的语言先给出明确说明；真正执行仍由主进程校验。
-  function syncRunOnOpen() {
-    renderRunIdentity();
-    if (run.busy) return;
+  function runtimeUnavailableMessage(id) {
+    if (id === 'python') return '未检测到本地 Python 3 运行时。请安装 Python 3 后重试；本次没有执行代码。';
+    return '当前选中的本地运行时不可用；本次没有执行代码。';
+  }
+
+  // 根据当前文档给出「还不能运行」的明确终态：空代码、不支持的语言、缺少运行时
+  // 各自有独立文案；这些情况不产生 stdout/stderr，也绝不显示成功。
+  function applyRunAvailability(hadResult) {
+    if (run.busy || !host || !host.state) return false;
+    const code = String(host.state.code || '');
     const id = runLanguage();
+    if (!code.trim()) {
+      hideRunFeedback();
+      setRunStatus('empty', '没有可运行的代码');
+      showRunMessage('编辑器里还没有可运行的代码。请先粘贴或输入代码，再点击「运行代码」。', 'warn');
+      run.terminalSignature = currentRunSignature();
+      return true;
+    }
     if (!RUN_LANGUAGES.includes(id)) {
       hideRunFeedback();
       setRunStatus('unavailable', '当前语言暂不支持真实运行');
       showRunMessage('当前语言是 ' + runLanguageName(id) + '。本地真实运行目前仅支持 Python 和 JavaScript；代码仍可使用讲解、追问与调试演示。', 'warn');
-    } else if (run.status === 'unavailable') {
+      run.terminalSignature = currentRunSignature();
+      return true;
+    }
+    const runtime = run.info && run.info.runtimes ? run.info.runtimes[id] : null;
+    if (run.info && (!runtime || !runtime.available)) {
+      hideRunFeedback();
+      setRunStatus('unavailable', id === 'python' ? '未检测到 Python 3' : '运行时不可用');
+      showRunMessage(runtimeUnavailableMessage(id), 'warn');
+      run.terminalSignature = currentRunSignature();
+      return true;
+    }
+    if (run.status === 'empty' || run.status === 'unavailable') {
       hideRunFeedback();
       setRunStatus('idle', '尚未运行');
     }
+    if (hadResult) showRunMessage('代码、语言或标准输入已更改，上次运行结果已清除。', 'info');
+    return false;
+  }
+
+  // 打开运行页：只有文档绑定的终态已失效时才清理；同一份文档的成功/失败结果保留。
+  function syncRunOnOpen() {
+    renderRunIdentity();
+    if (run.busy) return;
+    const signature = currentRunSignature();
+    if (run.terminalSignature && run.terminalSignature !== signature) {
+      run.terminalSignature = '';
+      hideRunFeedback();
+      setRunStatus('idle', '尚未运行');
+    }
+    applyRunAvailability(false);
+  }
+
+  function invalidateActiveRun() {
+    const requestId = run.requestId;
+    if (!requestId) return;
+    run.seq += 1;
+    run.busy = false;
+    run.cancelling = false;
+    run.requestId = '';
+    run.activeSignature = '';
+    updateRunButtons();
+    hideRunFeedback();
+    setRunStatus('stale', '当前文档已更改 · 旧运行已取消');
+    showRunMessage('代码、语言或标准输入已更改，旧运行已失效，其结果不会显示在新文档中。', 'warn');
+    run.terminalSignature = currentRunSignature();
+    if (window.api && typeof window.api.runCancel === 'function') {
+      try { Promise.resolve(window.api.runCancel(requestId)).catch(() => {}); } catch {}
+    }
+  }
+
+  // 编辑器输入、示例、清空、OCR 文本、语言选择和 stdin 的变化都会走到这里。
+  function onRunSourceChange() {
+    renderRunIdentity();
+    if (!host || !host.state) return;
+    const signature = currentRunSignature();
+    if (run.busy) {
+      if (run.activeSignature && run.activeSignature !== signature) invalidateActiveRun();
+      return;
+    }
+    const hadVisibleResult = !!(runEl.results && !runEl.results.hidden);
+    let clearedOldResult = false;
+    if (run.terminalSignature && run.terminalSignature !== signature) {
+      run.terminalSignature = '';
+      hideRunFeedback();
+      setRunStatus('idle', '尚未运行');
+      clearedOldResult = hadVisibleResult;
+    }
+    // “重新解析”也会广播文档事件；只有代码/语言/输入身份真的变了才提示旧结果被清除。
+    applyRunAvailability(clearedOldResult);
   }
 
   function formatRunDuration(ms) {
@@ -866,59 +1006,171 @@
     return n < 1000 ? n + ' ms' : (n / 1000).toFixed(2) + ' s';
   }
 
+  function renderRunOutputs(result) {
+    runEl.results.hidden = false;
+    runEl.empty.hidden = true;
+    const hasStdout = typeof result.stdout === 'string' && result.stdout.length > 0;
+    const hasStderr = typeof result.stderr === 'string' && result.stderr.length > 0;
+    runEl.stdout.textContent = hasStdout ? result.stdout : '（没有标准输出）';
+    runEl.stdout.classList.toggle('is-placeholder', !hasStdout);
+    runEl.stderr.textContent = hasStderr ? result.stderr : '（没有标准错误）';
+    runEl.stderr.classList.toggle('is-placeholder', !hasStderr);
+    runEl.stderrCard.classList.toggle('has-content', hasStderr);
+    const outTruncated = result.stdoutTruncated === true;
+    const errTruncated = result.stderrTruncated === true;
+    if (runEl.stdoutTruncated) runEl.stdoutTruncated.hidden = !outTruncated;
+    if (runEl.stderrTruncated) runEl.stderrTruncated.hidden = !errTruncated;
+    const rt = result.runtime || {};
+    runEl.meta.textContent = [rt.label, rt.version, formatRunDuration(result.durationMs)].filter(Boolean).join(' · ');
+    runEl.meta.hidden = false;
+    return { hasStdout, hasStderr, outTruncated, errTruncated };
+  }
+
+  function truncationSummary(channels, limitBytes) {
+    const names = [];
+    if (channels.outTruncated) names.push('标准输出');
+    if (channels.errTruncated) names.push('标准错误');
+    if (!names.length) return '';
+    return names.join('、') + '超过 ' + formatRunBytes(limitBytes) + ' 上限，只保留前面的内容' + (channels.hasStdout || channels.hasStderr ? '' : '') + '。';
+  }
+
+  function renderCompletedRun(result) {
+    const channels = renderRunOutputs(result);
+    const exitCode = Number.isInteger(result.exitCode) ? result.exitCode : -1;
+    const success = exitCode === 0;
+    const anyTruncated = channels.outTruncated || channels.errTruncated;
+    if (anyTruncated) {
+      setRunStatus('warning', '运行' + (success ? '完成' : '结束') + ' · 输出已截断 · 退出码 ' + exitCode);
+      showRunMessage(
+        truncationSummary(channels, runLimits().maxOutputBytes) + '程序继续运行到结束，退出码 ' + exitCode + '。完整输出请写入文件或缩小输出量。',
+        'warn'
+      );
+    } else {
+      setRunStatus(success ? 'success' : 'error', success ? '运行完成 · 退出码 0' : '运行结束 · 退出码 ' + exitCode);
+    }
+  }
+
+  function renderInterruptedRun(result, codeName) {
+    const channels = renderRunOutputs(result);
+    const limitBytes = runLimits().maxOutputBytes;
+    const trunc = truncationSummary(channels, limitBytes);
+    if (codeName === 'TIMEOUT') {
+      setRunStatus('timeout', '运行超时 · 已终止');
+      showRunMessage(
+        (result.message || '运行超时，已终止本地进程。') + ' 下方是终止前已捕获的输出。' + (trunc ? ' ' + trunc : ''),
+        'warn'
+      );
+    } else {
+      setRunStatus('cancelled', '已停止运行');
+      showRunMessage(
+        (result.message || '运行已停止。') + (trunc ? ' ' + trunc : ''),
+        'warn'
+      );
+    }
+  }
+
+  function renderRejectedRun(result) {
+    const codeName = result && result.code ? result.code : '';
+    let status = 'error';
+    let text = '运行未开始';
+    let kind = 'error';
+    if (codeName === 'EMPTY_CODE') {
+      status = 'empty'; text = '没有可运行的代码'; kind = 'warn';
+    } else if (codeName === 'CODE_TOO_LARGE' || codeName === 'INPUT_TOO_LARGE' || codeName === 'TOO_MANY_RUNS') {
+      status = 'limit';
+      text = codeName === 'TOO_MANY_RUNS' ? '同时运行的任务过多' : codeName === 'INPUT_TOO_LARGE' ? '标准输入超过上限' : '代码超过上限';
+      kind = 'warn';
+    } else if (codeName === 'UNSUPPORTED_LANGUAGE') {
+      status = 'unavailable'; text = '当前语言暂不支持真实运行'; kind = 'warn';
+    } else if (codeName === 'RUNTIME_UNAVAILABLE') {
+      status = 'unavailable'; text = '运行时不可用'; kind = 'warn';
+    } else if (codeName === 'RUN_IN_PROGRESS') {
+      status = 'limit'; text = '已有运行正在进行'; kind = 'warn';
+    } else if (codeName === 'RUN_FAILED') {
+      text = '无法启动本地运行时';
+    } else if (codeName === 'INVALID_REQUEST') {
+      text = '运行请求无效';
+    }
+    hideRunFeedback();
+    setRunStatus(status, text);
+    showRunMessage((result && result.message) || '运行失败，请稍后重试。', kind);
+  }
+
   async function executeRun() {
     if (run.busy || !host || !host.state) return;
     const id = runLanguage();
     const code = host.state.code || '';
     const input = runEl.stdin ? runEl.stdin.value : '';
     renderRunIdentity();
-    run.busy = true;
+    const signature = currentRunSignature();
+    const requestId = newRunRequestId();
     const seq = ++run.seq;
-    runEl.btn.disabled = true;
-    runEl.btnText.textContent = '运行中…';
+    run.busy = true;
+    run.cancelling = false;
+    run.requestId = requestId;
+    run.activeSignature = signature;
+    run.terminalSignature = '';
+    updateRunButtons();
     setRunStatus('running', '正在本地运行…');
     hideRunFeedback();
     runEl.empty.hidden = true;
     try {
       let result;
       try {
-        result = await window.api.runExecute({ language: id, code, input });
+        result = await window.api.runExecute({ requestId, language: id, code, input });
       } catch (err) {
         if (seq !== run.seq) return;
-        setRunStatus('error', '运行请求失败');
-        showRunMessage('无法连接本地运行服务：' + (err && err.message ? err.message : '未知错误'));
+        hideRunFeedback();
+        setRunStatus('error', '无法连接本地运行服务');
+        showRunMessage('运行请求失败：' + (err && err.message ? err.message : '未知错误'));
+        run.terminalSignature = signature;
         return;
       }
       if (seq !== run.seq) return;
-      if (!result || !result.ok) {
-        const codeName = result && result.code ? result.code : '';
-        const unavailable = codeName === 'UNSUPPORTED_LANGUAGE' || codeName === 'RUNTIME_UNAVAILABLE';
-        setRunStatus(unavailable ? 'unavailable' : 'error', unavailable ? '暂时无法运行' : '运行未开始');
-        showRunMessage((result && result.message) || '运行失败，请稍后重试。');
-        return;
+      if (result && result.ok) {
+        renderCompletedRun(result);
+      } else if (result && (result.code === 'TIMEOUT' || result.code === 'CANCELLED')) {
+        renderInterruptedRun(result, result.code);
+      } else {
+        renderRejectedRun(result);
       }
-      runEl.results.hidden = false;
-      runEl.empty.hidden = true;
-      runEl.message.hidden = true;
-      const hasStdout = typeof result.stdout === 'string' && result.stdout.length > 0;
-      const hasStderr = typeof result.stderr === 'string' && result.stderr.length > 0;
-      runEl.stdout.textContent = hasStdout ? result.stdout : '（没有标准输出）';
-      runEl.stdout.classList.toggle('is-placeholder', !hasStdout);
-      runEl.stderr.textContent = hasStderr ? result.stderr : '（没有标准错误）';
-      runEl.stderr.classList.toggle('is-placeholder', !hasStderr);
-      runEl.stderrCard.classList.toggle('has-content', hasStderr);
-      const exitCode = Number.isInteger(result.exitCode) ? result.exitCode : -1;
-      const success = exitCode === 0;
-      setRunStatus(success ? 'success' : 'error', success ? '运行完成 · 退出码 0' : '运行结束 · 退出码 ' + exitCode);
-      const rt = result.runtime || {};
-      runEl.meta.textContent = [rt.label, rt.version, formatRunDuration(result.durationMs)].filter(Boolean).join(' · ');
-      runEl.meta.hidden = false;
+      run.terminalSignature = signature;
     } finally {
       if (seq === run.seq) {
         run.busy = false;
-        runEl.btn.disabled = false;
-        runEl.btnText.textContent = '运行代码';
+        run.cancelling = false;
+        run.requestId = '';
+        run.activeSignature = '';
+        updateRunButtons();
       }
+    }
+  }
+
+  async function requestCancelRun() {
+    if (!run.busy || run.cancelling || !run.requestId) return;
+    if (!window.api || typeof window.api.runCancel !== 'function') {
+      showRunMessage('当前环境不支持停止运行，请等待程序结束或超时。', 'warn');
+      return;
+    }
+    const seq = run.seq;
+    const requestId = run.requestId;
+    run.cancelling = true;
+    updateRunButtons();
+    try {
+      const response = await window.api.runCancel(requestId);
+      if (seq !== run.seq) return;
+      if (!response || !response.ok) {
+        run.cancelling = false;
+        updateRunButtons();
+        if (!response || response.code !== 'NOT_RUNNING') {
+          showRunMessage((response && response.message) || '停止请求未生效，请稍候重试。', 'warn');
+        }
+      }
+    } catch (err) {
+      if (seq !== run.seq) return;
+      run.cancelling = false;
+      updateRunButtons();
+      showRunMessage('无法发送停止请求：' + (err && err.message ? err.message : '未知错误'), 'warn');
     }
   }
 
@@ -935,13 +1187,27 @@
     runEl.stdout = document.getElementById('runStdout');
     runEl.stderr = document.getElementById('runStderr');
     runEl.stderrCard = document.getElementById('runStderrCard');
+    runEl.stdoutTruncated = document.getElementById('runStdoutTruncated');
+    runEl.stderrTruncated = document.getElementById('runStderrTruncated');
     runEl.langPill = document.getElementById('runLangPill');
     runEl.runtimePill = document.getElementById('runRuntimePill');
     runEl.stdin = document.getElementById('runStdin');
+    runEl.stop = document.getElementById('btnRunStop');
+    runEl.stopText = document.getElementById('runStopText');
     if (!runEl.btn) return;
     runEl.btn.addEventListener('click', executeRun);
+    if (runEl.stop) runEl.stop.addEventListener('click', requestCancelRun);
     const clear = document.getElementById('btnRunClearInput');
-    if (clear) clear.addEventListener('click', () => { runEl.stdin.value = ''; runEl.stdin.focus(); });
+    if (clear) {
+      clear.addEventListener('click', () => {
+        if (runEl.stdin.value !== '') {
+          runEl.stdin.value = '';
+          runEl.stdin.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        runEl.stdin.focus();
+      });
+    }
+    if (runEl.stdin) runEl.stdin.addEventListener('input', onRunSourceChange);
     const tabs = document.getElementById('rightTabs');
     if (tabs) {
       tabs.addEventListener('click', (event) => {
@@ -950,14 +1216,8 @@
         setTimeout(syncRunOnOpen, 0);
       });
     }
-    const codeInput = document.getElementById('codeInput');
-    if (codeInput) {
-      codeInput.addEventListener('input', () => {
-        if (!host || !host.state || host.state.activeTab !== 'run' || run.busy) return;
-        renderRunIdentity();
-        if (!RUN_LANGUAGES.includes(runLanguage())) syncRunOnOpen();
-      });
-    }
+    // app 在所有进入编辑器的文档变更点发出该事件（输入、示例、清空、OCR、解析规范化、语言）。
+    document.addEventListener('codelens:document-changed', onRunSourceChange);
     renderRunIdentity();
     loadRunInfo();
   }

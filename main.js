@@ -444,14 +444,20 @@ function runOcr(imagePath) {
 }
 
 // ---------------------------------------------------------------------------
-// Local code execution (Day 4)
+// Local code execution (Day 4–5)
 // 主进程是唯一的执行入口；渲染进程只能提交「语言 + 代码 + stdin」，
 // 不能指定可执行文件、参数、工作目录或文件路径。
 // ---------------------------------------------------------------------------
 const RUN_MAX_CODE_CHARS = 200000;
 const RUN_MAX_INPUT_CHARS = 100000;
 const RUN_HARD_TIMEOUT_MS = 8000;
+const RUN_MAX_OUTPUT_BYTES = 64 * 1024;
+const RUN_KILL_GRACE_MS = 2000;
+const RUN_MAX_ACTIVE = 3;
 const RUN_SUPPORTED = ['python', 'javascript'];
+const RUN_REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+const activeRuns = new Map();
+let autoRunId = 0;
 let pythonRuntimePromise = null;
 
 function execFileCapture(command, args, options) {
@@ -501,9 +507,20 @@ function terminateRunProcess(child) {
   if (!child || !child.pid) return;
   if (process.platform === 'win32') {
     try {
-      execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
+      // Windows 的 child.kill() 只结束直接子进程；/T 连同它启动的子进程一起结束。
+      const killer = execFile(
+        'taskkill',
+        ['/PID', String(child.pid), '/T', '/F'],
+        { windowsHide: true, timeout: RUN_KILL_GRACE_MS },
+        (err) => {
+          if (err && !child.killed) {
+            try { child.kill('SIGKILL'); } catch {}
+          }
+        }
+      );
+      if (killer && typeof killer.on === 'function') killer.on('error', () => {});
     } catch {
-      try { child.kill(); } catch {}
+      try { child.kill('SIGKILL'); } catch {}
     }
   } else {
     try { child.kill('SIGKILL'); } catch {}
@@ -518,11 +535,102 @@ function cleanupRunDir(dir) {
   }
 }
 
+// 每个输出通道独立限额。达到上限后继续读取并丢弃后续字节，避免子进程
+// 因管道写满而阻塞；最终结果明确携带截断标记，绝不把截断内容当作完整输出。
+function createRunOutputCollector(limitBytes) {
+  const chunks = [];
+  let kept = 0;
+  let truncated = false;
+  return {
+    push(chunk) {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if (!bytes.length) return;
+      if (kept >= limitBytes) {
+        truncated = true;
+        return;
+      }
+      const room = limitBytes - kept;
+      if (bytes.length > room) {
+        chunks.push(bytes.subarray(0, room));
+        kept += room;
+        truncated = true;
+      } else {
+        chunks.push(bytes);
+        kept += bytes.length;
+      }
+    },
+    text() {
+      return decodeRunOutput(Buffer.concat(chunks, kept), truncated);
+    },
+    get truncated() {
+      return truncated;
+    },
+  };
+}
+
+// 截断点可能正好落在多字节 UTF-8 字符中间；去掉末尾不完整的序列，
+// 不把一个正常汉字误显示成替换符。
+function decodeRunOutput(buffer, cut) {
+  if (!cut) return buffer.toString('utf8');
+  let end = buffer.length;
+  let start = end - 1;
+  while (start >= 0 && end - start < 4 && (buffer[start] & 0xC0) === 0x80) start--;
+  if (start >= 0) {
+    const lead = buffer[start];
+    const expected = lead < 0x80 ? 1 : lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
+    if (expected > 1 && end - start < expected) end = start;
+  }
+  return buffer.subarray(0, end).toString('utf8');
+}
+
+function cancelledRunResult(message, extra) {
+  return Object.assign({ ok: false, code: 'CANCELLED', message }, extra || {});
+}
+
+function cancelRunRequest(requestId) {
+  if (typeof requestId !== 'string' || !requestId) {
+    return { ok: false, code: 'INVALID_REQUEST', message: '取消请求无效：缺少运行标识。' };
+  }
+  const entry = activeRuns.get(requestId);
+  if (!entry || entry.settled) {
+    return { ok: false, code: 'NOT_RUNNING', message: '这次运行已经结束，无需停止。' };
+  }
+  entry.cancelled = true;
+  if (typeof entry.abort === 'function') entry.abort('cancel');
+  return { ok: true, message: '已请求停止本地运行。' };
+}
+
 async function runUserCode(payload) {
   const p = payload && typeof payload === 'object' ? payload : {};
   if (typeof p.language !== 'string' || typeof p.code !== 'string') {
     return { ok: false, code: 'INVALID_REQUEST', message: '运行请求无效：缺少语言或代码。' };
   }
+  const suppliedRequestId = p.requestId == null ? '' : p.requestId;
+  if (suppliedRequestId && (typeof suppliedRequestId !== 'string' || !RUN_REQUEST_ID_RE.test(suppliedRequestId))) {
+    return { ok: false, code: 'INVALID_REQUEST', message: '运行请求无效：运行标识格式不正确。' };
+  }
+  if (suppliedRequestId && activeRuns.has(suppliedRequestId)) {
+    return { ok: false, code: 'RUN_IN_PROGRESS', message: '这次运行仍在进行中，请先停止或等待它结束。' };
+  }
+  if (activeRuns.size >= RUN_MAX_ACTIVE) {
+    return {
+      ok: false,
+      code: 'TOO_MANY_RUNS',
+      message: `同时进行的本地运行已达上限（${RUN_MAX_ACTIVE} 个），请稍后再试。`,
+    };
+  }
+  const runKey = suppliedRequestId || `auto-${Date.now().toString(36)}-${++autoRunId}`;
+  const entry = { key: runKey, cancelled: false, timedOut: false, settled: false, child: null, abort: null };
+  activeRuns.set(runKey, entry);
+  try {
+    return await runUserCodeInner(p, entry);
+  } finally {
+    entry.settled = true;
+    if (activeRuns.get(runKey) === entry) activeRuns.delete(runKey);
+  }
+}
+
+async function runUserCodeInner(p, entry) {
   if (!RUN_SUPPORTED.includes(p.language)) {
     return {
       ok: false,
@@ -534,19 +642,29 @@ async function runUserCode(payload) {
     return { ok: false, code: 'EMPTY_CODE', message: '编辑器里还没有可运行的代码。' };
   }
   if (p.code.length > RUN_MAX_CODE_CHARS) {
-    return { ok: false, code: 'CODE_TOO_LARGE', message: '代码太长，暂时无法真实运行。' };
+    return {
+      ok: false,
+      code: 'CODE_TOO_LARGE',
+      message: `代码共有 ${p.code.length} 个字符，超过 ${RUN_MAX_CODE_CHARS} 字符上限；本次没有执行。请缩减后再运行。`,
+    };
   }
   const input = p.input == null ? '' : p.input;
   if (typeof input !== 'string') {
     return { ok: false, code: 'INVALID_REQUEST', message: '标准输入必须是文本。' };
   }
   if (input.length > RUN_MAX_INPUT_CHARS) {
-    return { ok: false, code: 'INPUT_TOO_LARGE', message: '标准输入太长，请缩减后再运行。' };
+    return {
+      ok: false,
+      code: 'INPUT_TOO_LARGE',
+      message: `标准输入共有 ${input.length} 个字符，超过 ${RUN_MAX_INPUT_CHARS} 字符上限；本次没有执行。请缩减后再运行。`,
+    };
   }
+  if (entry.cancelled) return cancelledRunResult('运行已取消。');
 
   let runtime;
   if (p.language === 'python') {
     const python = await detectPythonRuntime();
+    if (entry.cancelled) return cancelledRunResult('运行已取消。');
     if (!python) {
       return {
         ok: false,
@@ -570,6 +688,7 @@ async function runUserCode(payload) {
       extension: '.js',
     };
   }
+  if (entry.cancelled) return cancelledRunResult('运行已取消。');
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codelens-run-'));
   const sourceFile = path.join(dir, 'main' + runtime.extension);
@@ -584,17 +703,53 @@ async function runUserCode(payload) {
     const startedAt = Date.now();
     return await new Promise((resolve) => {
       let settled = false;
-      let timedOut = false;
       let timer = null;
       let child = null;
-      const stdoutChunks = [];
-      const stderrChunks = [];
+      const stdoutCollector = createRunOutputCollector(RUN_MAX_OUTPUT_BYTES);
+      const stderrCollector = createRunOutputCollector(RUN_MAX_OUTPUT_BYTES);
       const finish = (result) => {
         if (settled) return;
         settled = true;
+        entry.settled = true;
         if (timer) clearTimeout(timer);
         cleanupRunDir(dir);
         resolve(result);
+      };
+      const base = () => ({
+        runtime: { language: p.language, label: runtime.label, version: runtime.version },
+        durationMs: Date.now() - startedAt,
+        stdout: stdoutCollector.text(),
+        stderr: stderrCollector.text(),
+        stdoutTruncated: stdoutCollector.truncated,
+        stderrTruncated: stderrCollector.truncated,
+      });
+      const finishInterrupted = (reason) => {
+        if (settled) return;
+        if (reason === 'timeout') {
+          finish(Object.assign(base(), {
+            ok: false,
+            code: 'TIMEOUT',
+            message: `运行超过 ${RUN_HARD_TIMEOUT_MS / 1000} 秒，已终止本地进程及子进程。`,
+          }));
+        } else {
+          finish(Object.assign(base(), cancelledRunResult('运行已取消；以下为停止前已捕获的输出。')));
+        }
+      };
+      let graceTimer = null;
+      const abortRun = (reason) => {
+        if (settled) return;
+        if (reason === 'timeout') entry.timedOut = true;
+        else entry.cancelled = true;
+        terminateRunProcess(child);
+        if (!graceTimer) {
+          // 正常由 taskkill/SIGKILL 触发 close；万一系统迟迟不回报退出，
+          // 也在有限时间内结束请求并明确标记为超时/取消，绝不让界面永久卡住。
+          graceTimer = setTimeout(() => {
+            if (settled) return;
+            try { if (child) child.kill('SIGKILL'); } catch {}
+            finishInterrupted(entry.timedOut ? 'timeout' : 'cancel');
+          }, RUN_KILL_GRACE_MS);
+        }
       };
       try {
         child = spawn(runtime.command, args, {
@@ -607,29 +762,33 @@ async function runUserCode(payload) {
         finish({ ok: false, code: 'RUN_FAILED', message: '无法启动本地运行时：' + (err && err.message ? err.message : '未知错误') });
         return;
       }
-      child.stdout.on('data', (chunk) => stdoutChunks.push(Buffer.from(chunk)));
-      child.stderr.on('data', (chunk) => stderrChunks.push(Buffer.from(chunk)));
+      entry.child = child;
+      entry.abort = abortRun;
+      child.stdout.on('data', (chunk) => stdoutCollector.push(chunk));
+      child.stderr.on('data', (chunk) => stderrCollector.push(chunk));
       child.stdin.on('error', () => {});
       child.on('error', (err) => {
         finish({ ok: false, code: 'RUN_FAILED', message: '无法启动本地运行时：' + (err && err.message ? err.message : '未知错误') });
       });
       child.on('close', (exitCode, signal) => {
-        const stdout = Buffer.concat(stdoutChunks).toString('utf8');
-        const stderr = Buffer.concat(stderrChunks).toString('utf8');
-        const base = {
-          runtime: { language: p.language, label: runtime.label, version: runtime.version },
-          durationMs: Date.now() - startedAt,
-        };
-        if (timedOut) {
-          finish(Object.assign(base, { ok: false, code: 'TIMEOUT', message: '运行超时，已终止本地进程。', stdout, stderr }));
+        if (entry.timedOut) {
+          finishInterrupted('timeout');
           return;
         }
-        finish(Object.assign(base, { ok: true, exitCode: typeof exitCode === 'number' ? exitCode : -1, signal: signal || '', stdout, stderr }));
+        if (entry.cancelled) {
+          finishInterrupted('cancel');
+          return;
+        }
+        finish(Object.assign(base(), {
+          ok: true,
+          exitCode: typeof exitCode === 'number' ? exitCode : -1,
+          signal: signal || '',
+        }));
       });
       timer = setTimeout(() => {
-        timedOut = true;
-        terminateRunProcess(child);
+        if (!settled && !entry.cancelled) abortRun('timeout');
       }, RUN_HARD_TIMEOUT_MS);
+      if (entry.cancelled) abortRun('cancel');
       try { child.stdin.end(input, 'utf8'); } catch {}
     });
   } catch (err) {
@@ -649,10 +808,18 @@ ipcMain.handle('run:info', async () => {
       python: python ? { available: true, version: python.version } : { available: false, version: '' },
       javascript: { available: true, version: process.versions.node },
     },
+    limits: {
+      timeoutMs: RUN_HARD_TIMEOUT_MS,
+      maxOutputBytes: RUN_MAX_OUTPUT_BYTES,
+      maxCodeChars: RUN_MAX_CODE_CHARS,
+      maxInputChars: RUN_MAX_INPUT_CHARS,
+      maxActive: RUN_MAX_ACTIVE,
+    },
   };
 });
 
 ipcMain.handle('run:execute', async (_evt, payload) => runUserCode(payload));
+ipcMain.handle('run:cancel', async (_evt, requestId) => cancelRunRequest(requestId));
 
 ipcMain.handle('config:get', () => publicConfig());
 

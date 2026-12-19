@@ -289,13 +289,16 @@
               <button class="run-text-btn" id="btnRunClearInput" type="button">清空输入</button>
             </div>
             <textarea id="runStdin" class="run-stdin" rows="2" spellcheck="false" placeholder="程序将从这里读取输入（stdin）；没有输入可以留空"></textarea>
-            <div class="run-hint">Python 用 input() 或 sys.stdin 读取；JavaScript 用 readline 或 fs.readFileSync(0, 'utf8') 读取。</div>
+            <div class="run-hint">Python 用 input() 或 sys.stdin 读取；JavaScript 用 readline 或 fs.readFileSync(0, 'utf8') 读取。单次最长 8 秒；每个输出通道最多保留 64 KiB，超出会标明「已截断」。</div>
           </div>
 
           <div class="run-control-row">
             <button class="btn primary run-btn" id="btnRunCode" type="button">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
               <span id="runBtnText">运行代码</span>
+            </button>
+            <button class="btn run-stop-btn" id="btnRunStop" type="button" hidden>
+              <span id="runStopText">停止运行</span>
             </button>
             <div class="run-state" id="runState" data-state="idle" role="status" aria-live="polite">
               <span class="run-state-dot"></span><span id="runStateText">尚未运行</span>
@@ -316,13 +319,13 @@
           <div class="run-results" id="runResults" hidden>
             <section class="run-output-card" id="runStdoutCard">
               <div class="run-output-head">
-                <span class="run-output-dot out"></span><span class="run-output-name">标准输出</span><code>stdout</code>
+                <span class="run-output-dot out"></span><span class="run-output-name">标准输出</span><span class="run-trunc-badge" id="runStdoutTruncated" hidden>已截断</span><code>stdout</code>
               </div>
               <pre class="run-terminal" id="runStdout"></pre>
             </section>
             <section class="run-output-card error" id="runStderrCard">
               <div class="run-output-head">
-                <span class="run-output-dot err"></span><span class="run-output-name">标准错误</span><code>stderr</code>
+                <span class="run-output-dot err"></span><span class="run-output-name">标准错误</span><span class="run-trunc-badge" id="runStderrTruncated" hidden>已截断</span><code>stderr</code>
               </div>
               <pre class="run-terminal" id="runStderr"></pre>
             </section>

@@ -21,4 +21,5 @@ contextBridge.exposeInMainWorld('api', {
   appInfo: () => ipcRenderer.invoke('app:info'),
   runInfo: () => ipcRenderer.invoke('run:info'),
   runExecute: (payload) => ipcRenderer.invoke('run:execute', payload),
+  runCancel: (requestId) => ipcRenderer.invoke('run:cancel', requestId),
 });

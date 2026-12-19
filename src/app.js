@@ -11,6 +11,8 @@
   const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
   const esc = (s) =>
     String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  // 大段粘贴保持可编辑优先；高亮是装饰，不能让编辑和运行边界校验卡住。
+  const HIGHLIGHT_MAX_CHARS = 60000;
 
   const LS = {
     doc: 'codelens.doc.v1',
@@ -270,7 +272,7 @@ public class BinarySearch {
     dom.editorGutter.textContent = numbers.join('\n');
 
     const langId = state.lang === 'auto' ? L.detect(value).id : state.lang;
-    const highlighted = value.length > 250000 ? esc(value) : highlightCode(value, langId);
+    const highlighted = value.length > HIGHLIGHT_MAX_CHARS ? esc(value) : highlightCode(value, langId);
     dom.editorHighlight.innerHTML = highlighted + '\n';
     syncEditorScroll();
   }
@@ -292,7 +294,7 @@ public class BinarySearch {
       return;
     }
     const langId = state.analysis ? state.analysis.language : (state.lang === 'auto' ? L.detect(state.code).id : state.lang);
-    const highlighted = state.code.length > 250000 ? esc(state.code) : highlightCode(state.code, langId);
+    const highlighted = state.code.length > HIGHLIGHT_MAX_CHARS ? esc(state.code) : highlightCode(state.code, langId);
     const lines = splitHighlighted(highlighted);
     const startLines = new Map();
     if (state.analysis) {
@@ -1211,6 +1213,14 @@ public class BinarySearch {
   // -------------------------------------------------------------------------
   // 分析
   // -------------------------------------------------------------------------
+  // 文档身份的唯一变更广播：真实运行页据此取消旧任务、清理旧输出并刷新空态/不可用态。
+  // 发出前必须已经更新 state.code / state.lang（以及对应的 DOM 控件）。
+  function notifyDocumentChanged() {
+    document.dispatchEvent(new CustomEvent('codelens:document-changed', {
+      detail: { code: state.code, lang: state.lang },
+    }));
+  }
+
   async function runAnalyze(opts) {
     const options = opts || {};
     const code = normalizeCode(state.code || dom.codeInput.value);
@@ -1228,6 +1238,7 @@ public class BinarySearch {
 
     state.code = code;
     dom.codeInput.value = code;
+    notifyDocumentChanged();
     const analysis = A.analyze(code, state.lang);
     state.analysis = analysis;
     state.analysisStale = false;
@@ -1488,6 +1499,7 @@ public class BinarySearch {
     renderExplain();
     renderDebug();
     saveDoc();
+    notifyDocumentChanged();
     toast('已放入源码编辑区，确认后点「解析并讲解」', 'ok');
   }
 
@@ -1664,6 +1676,7 @@ public class BinarySearch {
     renderExplain();
     renderDebug();
     saveDoc();
+    notifyDocumentChanged();
     toast(`已载入示例：${s.name}`, 'info', 2200);
   }
 
@@ -1685,6 +1698,7 @@ public class BinarySearch {
   function bindEvents() {
     dom.codeInput.addEventListener('input', () => {
       state.code = dom.codeInput.value;
+      notifyDocumentChanged();
       if (state.analysis) state.analysisStale = true;
       scheduleEditorUpdate();
       updateLangPill();
@@ -1729,6 +1743,7 @@ public class BinarySearch {
       updateLangPill();
       renderAll();
       saveDoc();
+      notifyDocumentChanged();
       toast('已清空', 'info');
     });
     dom.btnSample.addEventListener('click', () => loadSample());
@@ -1826,6 +1841,7 @@ public class BinarySearch {
     dom.langSelect.addEventListener('change', () => {
       state.lang = dom.langSelect.value;
       updateLangPill();
+      notifyDocumentChanged();
       if (state.analysis && state.srcMode === 'view') {
         runAnalyze({ explain: false, silent: true, ai: false });
       }
