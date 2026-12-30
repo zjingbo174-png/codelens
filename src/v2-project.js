@@ -18,8 +18,8 @@
   page.className = 'tab-page project-page';
   page.id = 'tab-project';
   page.innerHTML = `
-    <div class="project-hero">
-      <div class="project-eyebrow">LOCAL PROJECT</div>
+    <div class="project-hero v2-view-header">
+      <div class="project-eyebrow v2-kicker">LOCAL PROJECT</div>
       <div class="project-hero-row">
         <div>
           <h2>把一个小项目，逐个文件读明白</h2>
@@ -52,7 +52,7 @@
       <section class="project-graph" id="projectGraphSection" aria-label="项目调用关系">
         <div class="graph-heading">
           <div>
-            <div class="graph-kicker">LOCAL CALL GRAPH</div>
+            <div class="graph-kicker v2-kicker">LOCAL CALL GRAPH</div>
             <h3>函数之间，谁调用了谁</h3>
             <p>只看当前项目已读入的 Python / JavaScript 代码；按文件、函数名和行号用本地静态规则配对，不联网、不执行代码。</p>
           </div>
@@ -83,6 +83,12 @@
   const $ = (id) => document.getElementById(id);
   const host = () => window.CodeLensHost || {};
   const LANG = { python: 'Python', javascript: 'JavaScript', typescript: 'TypeScript', java: 'Java', c: 'C', cpp: 'C / C++', csharp: 'C#', go: 'Go', rust: 'Rust', auto: '自动' };
+  function languageLabel(lang) {
+    if (!lang || lang === 'auto') return '自动';
+    const meta = window.CodeLensLang && typeof window.CodeLensLang.langMeta === 'function' ? window.CodeLensLang.langMeta(lang) : null;
+    if (meta && meta.name && meta.id === lang) return meta.name;
+    return LANG[lang] || String(lang);
+  }
   let project = null;
   let activePath = '';
   let soloDoc = null;
@@ -147,7 +153,7 @@
       name.textContent = file.path;
       const sub = document.createElement('span');
       sub.className = 'project-file-sub';
-      sub.textContent = (LANG[file.lang] || file.lang) + ' · ' + sizeLabel(file.size);
+      sub.textContent = languageLabel(file.lang) + ' · ' + sizeLabel(file.size);
       main.appendChild(name);
       main.appendChild(sub);
       const mark = document.createElement('span');

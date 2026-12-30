@@ -60,4 +60,13 @@ contextBridge.exposeInMainWorld('api', {
   projectChooseZip: () => ipcRenderer.invoke('project:choose-zip'),
   projectClose: () => ipcRenderer.invoke('project:close'),
   projectLimits: () => ipcRenderer.invoke('project:limits'),
+  openCodeFile: () => ipcRenderer.invoke('dialog:open-code-file'),
+  platform: typeof process !== 'undefined' ? process.platform : '',
+  setTitleBarOverlay: (opts) => ipcRenderer.invoke('window:setTitleBarOverlay', opts),
+});
+
+contextBridge.exposeInMainWorld('codelens', {
+  platform: typeof process !== 'undefined' ? process.platform : '',
+  setTitleBarOverlay: (opts) => ipcRenderer.invoke('window:setTitleBarOverlay', opts),
+  openCodeFile: () => ipcRenderer.invoke('dialog:open-code-file'),
 });

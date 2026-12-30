@@ -10,7 +10,7 @@
   if (!nav || !body || document.getElementById('tab-diff')) return;
 
   const tab = document.createElement('button');
-  tab.className = 'tab';
+  tab.className = 'tab tab-group-start';
   tab.dataset.tab = 'diff';
   tab.textContent = '对比';
   nav.appendChild(tab);
@@ -19,9 +19,9 @@
   page.className = 'tab-page diff-page';
   page.id = 'tab-diff';
   page.innerHTML = `
-    <div class="run-hero diff-hero">
+    <div class="run-hero diff-hero v2-view-header">
       <div class="run-hero-copy">
-        <div class="box-title">LOCAL DIFF</div>
+        <div class="box-title v2-kicker">LOCAL DIFF</div>
         <h2>改了什么，一眼看清</h2>
         <p>左侧编辑器是修改前；粘贴或导入修改后的代码，在浏览器本地逐行比较。不调用 AI，不执行代码，也不会改动原编辑器。</p>
       </div>
@@ -41,8 +41,8 @@
       <div class="run-hint">只做本地文本比较，不联网、不上传、不执行。支持常见文本代码文件，单个文件上限 300 KB、2000 行；差异按行计算，修改是同一变更块内成对的删除与新增。</div>
     </div>
     <div class="diff-actions">
-      <button class="btn primary" id="btnDiffRun" type="button">比较差异</button>
-      <button class="btn ghost" id="btnDiffClear" type="button">清空修改后</button>
+      <button class="btn primary sm" id="btnDiffRun" type="button">比较差异</button>
+      <button class="btn ghost sm" id="btnDiffClear" type="button">清空修改后</button>
       <span class="diff-shortcut">Ctrl + Enter 比较</span>
     </div>
     <div class="diff-status" id="diffStatus" role="status" aria-live="polite" data-state="idle">等待输入修改后的代码。</div>
@@ -550,6 +550,7 @@
   afterInput.addEventListener('keydown', (event) => {
     if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
       event.preventDefault();
+      event.stopPropagation();
       runCompare();
     }
   });

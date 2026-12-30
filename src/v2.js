@@ -1411,8 +1411,19 @@
 
   function renderTestPreview() {
     if (!testEl.preview) return;
-    test.preview = parseTestCases(testEl.cases ? testEl.cases.value : '');
+    const rawCases = testEl.cases ? testEl.cases.value : '';
+    const id = runLanguage();
+    test.preview = parseTestCases(rawCases);
     testEl.preview.replaceChildren();
+    if (id !== 'python' && String(rawCases || '').trim() === TEST_SAMPLE_TEXT.trim()) {
+      const notice = document.createElement('div');
+      notice.className = 'test-preview-empty';
+      notice.textContent = '当前语言是 ' + runLanguageName(id) + '；本地测试目前仅支持 Python，暂不展示默认的 Python 示例用例预览。';
+      testEl.preview.append(notice);
+      testEl.previewMeta.textContent = '仅支持 Python · 未启用示例预览';
+      updateTestButtons();
+      return;
+    }
     const usingResult = !!(test.result && test.resultSig === currentTestSignature() && !test.preview.error);
     if (test.preview.error) {
       const empty = document.createElement('div');

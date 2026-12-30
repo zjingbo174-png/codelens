@@ -165,7 +165,7 @@ public class BinarySearch {
   function cacheDom() {
     [
       'workspace', 'langPill', 'langDot', 'langLabel', 'langConf', 'langSelect', 'levelPicker',
-      'btnTheme', 'btnSettings', 'btnSample', 'btnEdit', 'btnClear', 'srcTabs', 'fnStrip',
+      'btnTheme', 'btnSettings', 'btnOpenFile', 'btnCopySource', 'btnSample', 'btnEdit', 'btnClear', 'srcTabs', 'fnStrip',
       'editorTools', 'editorWrapMeasure', 'findInput', 'findCount', 'btnFindPrev', 'btnFindNext', 'btnFindClose',
       'btnWrap', 'btnFontDown', 'btnFontUp', 'fontValue',
       'editorOps', 'selectionInfo', 'btnCopySelection', 'btnIndentSelection', 'btnOutdentSelection',
@@ -178,9 +178,9 @@ public class BinarySearch {
       'ocrBatch', 'ocrBatchSummary', 'ocrBatchList', 'btnOcrAddMore', 'btnOcrMerge',
       'btnOcrReplace', 'btnOcrUndo', 'btnOcrCloseBatch', 'ocrMergedNotice', 'ocrItemError',
       'ocrItemErrorText', 'btnOcrRetry',
-      'overviewEmpty', 'overviewContent', 'ovLang', 'ovMeta', 'ovAiBadge', 'ovSummary',
+      'overviewEmpty', 'overviewContent', 'btnEmptySample', 'btnEmptyOpenFile', 'ovLang', 'ovMeta', 'ovAiBadge', 'ovSummary',
       'ovConcepts', 'btnExplainAll', 'btnDebugAll', 'ovStructCount', 'structure', 'moduleDetail',
-      'explainTarget', 'btnRegenExplain', 'btnExport', 'btnDebug', 'explainMeta',
+      'explainTarget', 'btnStopExplain', 'btnRegenExplain', 'btnCopyExplain', 'btnExport', 'btnDebug', 'explainMeta',
       'explainContent', 'explainEmpty', 'btnExplainStart',
       'debugEmpty', 'debugContent', 'debugLoading', 'debugLoadingText', 'debugHint', 'btnTrace',
       'debugSource', 'debugSourceHint', 'dbgOutputTitle',
@@ -188,7 +188,7 @@ public class BinarySearch {
       'dbgTitle', 'dbgInput', 'dbgLocalBadge', 'dbgPrev', 'dbgPlay', 'dbgPlayIcon', 'dbgNext',
       'dbgProgress', 'dbgProgressText', 'dbgSpeed', 'dbgStepLine', 'dbgStepTitle', 'dbgStepDetail',
       'dbgStepCode', 'dbgVars', 'dbgOutput', 'dbgTimeline', 'dbgResult', 'debugDot',
-      'settingsModal', 'btnSettingsClose', 'btnSettingsCancel', 'btnSettingsSave',
+      'settingsModal', 'settingsNav', 'btnSettingsClose', 'btnSettingsCancel', 'btnSettingsSave',
       'explainPrefs', 'prefExamples', 'prefPlain', 'prefUsage', 'prefKeypoints', 'prefBrief', 'prefCustom', 'explainPrefsHint',
       'displayPrefs', 'prefContrast', 'prefReducedMotion', 'prefUiFont', 'displayPrefsHint',
       'usageBox', 'priceInput', 'priceOutput', 'usageSummary', 'usageDetail', 'btnUsageReset',
@@ -250,9 +250,39 @@ public class BinarySearch {
     return m.name;
   }
 
+  function applyWindowChromeMode() {
+    const plat = (window.codelens && window.codelens.platform)
+      || (window.api && window.api.platform)
+      || '';
+    const isWinElectron = plat === 'win32'
+      || (!plat && !!(window.codelens || window.api) && /Win/i.test(navigator.platform || navigator.userAgent || ''));
+    document.documentElement.classList.toggle('is-frameless', isWinElectron);
+  }
+
+  function syncTitleBarOverlay() {
+    const bridge = (window.codelens && typeof window.codelens.setTitleBarOverlay === 'function')
+      ? window.codelens
+      : (window.api && typeof window.api.setTitleBarOverlay === 'function' ? window.api : null);
+    if (!bridge) return;
+    const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+    const isHigh = document.documentElement.getAttribute('data-contrast') === 'high';
+    const opts = isHigh
+      ? (isLight
+        ? { color: '#ffffff', symbolColor: '#000000', height: 46 }
+        : { color: '#000000', symbolColor: '#ffffff', height: 46 })
+      : (isLight
+        ? { color: '#f5f6f8', symbolColor: '#525866', height: 46 }
+        : { color: '#0c0d10', symbolColor: '#9da4b0', height: 46 });
+    try {
+      const res = bridge.setTitleBarOverlay(opts);
+      if (res && typeof res.catch === 'function') res.catch(() => {});
+    } catch { /* ignore unsupported platforms */ }
+  }
+
   function applyTheme(theme) {
     document.documentElement.setAttribute('data-theme', theme === 'light' ? 'light' : 'dark');
     localStorage.setItem(LS.theme, theme === 'light' ? 'light' : 'dark');
+    syncTitleBarOverlay();
   }
 
   function normalizeDisplayPrefs(raw) {
@@ -285,6 +315,7 @@ public class BinarySearch {
     if (persist) {
       try { localStorage.setItem(LS.displayPrefs, JSON.stringify(displayPrefs)); } catch { /* this session still applies */ }
     }
+    syncTitleBarOverlay();
   }
 
   function updateDisplayPrefs(patch) {
@@ -573,6 +604,18 @@ public class BinarySearch {
     }
   }
 
+  async function copyTextToClipboard(text) {
+    if (window.api && typeof window.api.copyText === 'function') {
+      const result = await window.api.copyText(text);
+      if (result && result.ok) return true;
+    }
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+    throw new Error('剪贴板不可用');
+  }
+
   async function copyEditorSelection() {
     const value = dom.codeInput.value;
     const start = Math.max(0, Math.min(value.length, dom.codeInput.selectionStart || 0));
@@ -583,21 +626,95 @@ public class BinarySearch {
     }
     const text = value.slice(start, end);
     try {
-      let copied = false;
-      if (window.api && typeof window.api.copyText === 'function') {
-        const result = await window.api.copyText(text);
-        copied = !!(result && result.ok);
-      } else if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        await navigator.clipboard.writeText(text);
-        copied = true;
-      }
-      if (!copied) throw new Error('剪贴板不可用');
+      await copyTextToClipboard(text);
       const block = editorLineBlock(value, start, end);
       const lines = value.slice(block.blockStart, block.blockEnd).split('\n').length;
       toast(`已复制 ${lines} 行，共 ${text.length} 个字符（不含行号）`, 'ok', 2000);
     } catch (err) {
       toast('复制失败：' + cleanErr(err), 'err', 3000);
     }
+  }
+
+  function syncSourceActions() {
+    if (!dom.btnCopySource) return;
+    const hasCode = !!String(state.code || (dom.codeInput && dom.codeInput.value) || '').trim();
+    dom.btnCopySource.hidden = !hasCode;
+  }
+
+  const LOCAL_CODE_EXT = /\.(txt|py|pyw|js|mjs|cjs|jsx|ts|tsx|json|md|css|scss|less|html|htm|java|c|h|cpp|cc|cxx|hpp|cs|go|rs|rb|php|sh|bash|zsh|ps1|sql|ya?ml|xml|kt|kts|swift|vue|svelte|r|lua|dart|scala|toml|ini|cfg)$/i;
+  const LOCAL_CODE_MAX_BYTES = 300 * 1024;
+
+  function loadLocalCodeFile(file) {
+    const name = String((file && file.name) || '本地文件').replace(/[\r\n]+/g, ' ').slice(0, 140);
+    const raw = String((file && file.content) == null ? '' : file.content);
+    if (raw.includes('\u0000')) {
+      toast(`无法打开 ${name}：检测到二进制内容，仅支持 UTF-8 文本代码文件`, 'warn', 3600);
+      return false;
+    }
+    if (new Blob([raw]).size > LOCAL_CODE_MAX_BYTES) {
+      toast(`无法打开 ${name}：单文件上限 300 KB`, 'warn', 3400);
+      return false;
+    }
+    if (state.explain.requestId) AI.abort(state.explain.requestId);
+    pauseDebug();
+    const code = normalizeCode(raw);
+    state.code = code;
+    state.lang = 'auto';
+    state.analysis = null;
+    state.analysisStale = false;
+    state.explain = { target: 'overall', content: '', status: 'idle', requestId: null, ai: false, cache: new Map(), seq: (state.explain.seq || 0) + 1 };
+    state.trace = { target: 'overall', data: null, index: 0, playing: false, timer: null, speed: state.trace.speed || 1, sourceMode: state.trace.sourceMode || 'auto', status: 'idle', cache: new Map(), hint: '', error: '', reqSeq: 0 };
+    state.selectedModuleId = null;
+    state.activeLine = 0;
+    state.pendingExplainLine = 0;
+    dom.codeInput.value = code;
+    dom.langSelect.value = 'auto';
+    showEditor(false);
+    updateEditorNow();
+    updateLangPill();
+    renderOverview();
+    renderExplain();
+    renderDebug();
+    syncSourceActions();
+    saveDoc();
+    notifyDocumentChanged();
+    toast(`已载入本地文件：${name}（只读导入）`, 'ok', 2800);
+    return true;
+  }
+
+  async function openLocalCodeFile() {
+    const opener = (window.codelens && typeof window.codelens.openCodeFile === 'function' && window.codelens.openCodeFile)
+      || (window.api && typeof window.api.openCodeFile === 'function' && window.api.openCodeFile);
+    if (opener) {
+      try {
+        const res = await opener();
+        if (!res || res.canceled) return;
+        if (!res.ok) {
+          toast(res.error || '打开文件失败', 'warn', 3400);
+          return;
+        }
+        loadLocalCodeFile({ name: res.name, content: res.content });
+        return;
+      } catch (err) {
+        toast('打开文件失败：' + cleanErr(err), 'err', 3400);
+        return;
+      }
+    }
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.txt,.py,.js,.mjs,.cjs,.jsx,.ts,.tsx,.json,.md,.css,.html,.htm,.java,.c,.h,.cpp,.hpp,.cs,.go,.rs,.rb,.php,.sh,.sql,.yaml,.yml,.xml,.kt,.swift,.vue,text/*';
+    input.addEventListener('change', async () => {
+      const f = input.files && input.files[0];
+      if (!f) return;
+      if (f.size > LOCAL_CODE_MAX_BYTES) { toast(`无法打开 ${f.name}：单文件上限 300 KB`, 'warn', 3400); return; }
+      try {
+        const text = await f.text();
+        loadLocalCodeFile({ name: f.name, content: text });
+      } catch {
+        toast('读取文件失败', 'err', 3000);
+      }
+    }, { once: true });
+    input.click();
   }
 
   async function bindEditorComfort() {
@@ -777,6 +894,7 @@ public class BinarySearch {
     renderCodeView();
     renderFnStrip();
     renderFootMeta();
+    syncSourceActions();
   }
 
   function showEditor(focus, options) {
@@ -796,6 +914,7 @@ public class BinarySearch {
     updateEditorNow();
     dom.btnAnalyze.innerHTML = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m13 2-3 7h6l-3 13"/></svg> 解析并讲解 <kbd>Ctrl ↵</kbd>';
     renderFootMeta();
+    syncSourceActions();
     if (focus) {
       dom.codeInput.focus();
       if (!preserve) dom.codeInput.setSelectionRange(0, 0);
@@ -885,26 +1004,37 @@ public class BinarySearch {
     dom.aiChipText.textContent = label || (mode === 'online' ? 'AI 已就绪' : mode === 'busy' ? 'AI 工作中…' : '本地模式');
   }
 
+  function activeProjectFootHtml() {
+    const view = window.CodeLensProject && typeof window.CodeLensProject.getView === 'function'
+      ? window.CodeLensProject.getView()
+      : null;
+    if (!view || !view.open || !view.activePath) return '';
+    const activeFile = Array.isArray(view.files) ? view.files.find((f) => f.path === view.activePath) : null;
+    const dirty = activeFile && activeFile.dirty ? ' · 已修改' : '';
+    return `<span class="foot-project-pill" title="${esc((view.name ? view.name + ' / ' : '') + view.activePath)}">${esc(view.activePath + dirty)}</span>`;
+  }
+
   function renderFootMeta() {
     if (!dom.footMeta) return;
+    const projectPill = activeProjectFootHtml();
     if (state.analysisStale) {
-      dom.footMeta.innerHTML = '<span class="foot-stats">代码已修改 · 重新解析后生效</span>';
+      dom.footMeta.innerHTML = `${projectPill}<span class="foot-stats">代码已修改 · 重新解析后生效</span>`;
       return;
     }
     if (!state.analysis) {
-      dom.footMeta.innerHTML = '<span class="foot-hint">Ctrl + Enter 快速解析</span>';
+      dom.footMeta.innerHTML = `${projectPill}<span class="foot-hint">Ctrl + Enter 快速解析</span>`;
       return;
     }
     if (state.srcMode === 'view' && state.selectedModuleId) {
       const m = selectedModule();
       if (m) {
-        dom.footMeta.innerHTML = `<span class="foot-selected"><span class="fn">${m.kind === 'class' ? 'C' : 'ƒ'} ${esc(moduleLabel(m))}</span><span class="desc">${esc(m.purpose || '')}</span><button class="link-btn" data-act="foot-detail">详情</button></span>`;
+        dom.footMeta.innerHTML = `${projectPill}<span class="foot-selected"><span class="fn">${m.kind === 'class' ? 'C' : 'ƒ'} ${esc(moduleLabel(m))}</span><span class="desc">${esc(m.purpose || '')}</span><button class="link-btn" data-act="foot-detail">详情</button></span>`;
         return;
       }
     }
     const fns = state.analysis.modules.filter((m) => m.kind === 'function' || m.kind === 'method').length;
     const classes = state.analysis.modules.filter((m) => m.kind === 'class').length;
-    dom.footMeta.innerHTML = `<span class="foot-stats"><span><b>${state.analysis.metrics.totalLines}</b> 行</span><span><b>${fns}</b> 函数</span><span><b>${classes}</b> 类</span></span>`;
+    dom.footMeta.innerHTML = `${projectPill}<span class="foot-stats"><span><b>${state.analysis.metrics.totalLines}</b> 行</span><span><b>${fns}</b> 函数</span><span><b>${classes}</b> 类</span></span>`;
   }
 
   function renderFnStrip() {
@@ -1296,6 +1426,7 @@ public class BinarySearch {
   }
 
   function renderExplain() {
+    if (dom.btnStopExplain) dom.btnStopExplain.hidden = state.explain.status !== 'streaming';
     if (!state.analysis) {
       dom.explainEmpty.hidden = false;
       dom.explainContent.hidden = true;
@@ -1463,8 +1594,11 @@ public class BinarySearch {
       if (explainPaintTimer) { clearTimeout(explainPaintTimer); explainPaintTimer = null; }
       if (err && (err.code === 'ABORTED' || /已取消/.test(err.message))) {
         if (state.explain.seq === seq) {
-          state.explain.status = 'idle';
+          const partial = String(acc || state.explain.content || '').trim();
+          state.explain.content = partial;
+          state.explain.status = partial ? 'done' : 'idle';
           state.explain.requestId = null;
+          renderExplain();
         }
         return;
       }
@@ -1487,6 +1621,22 @@ public class BinarySearch {
       if (state.explain.seq === seq) setAiStatus(state.config.hasKey ? 'online' : 'offline');
       if (state.aiBusy && state.explain.seq === seq) setAiStatus('busy', 'AI 解析中…');
     }
+  }
+
+  function stopExplainStream() {
+    if (state.explain.status !== 'streaming') return;
+    const reqId = state.explain.requestId;
+    state.explain.requestId = null;
+    if (explainPaintTimer) { clearTimeout(explainPaintTimer); explainPaintTimer = null; }
+    if (reqId) {
+      try { AI.abort(reqId); } catch { /* ignore */ }
+    }
+    const partial = String(state.explain.content || '').trim();
+    state.explain.content = partial;
+    state.explain.status = partial ? 'done' : 'idle';
+    renderExplain();
+    setAiStatus(state.config.hasKey ? 'online' : 'offline');
+    toast('已停止生成', 'info', 2200);
   }
 
   function scheduleLevelRegenerate() {
@@ -2883,8 +3033,57 @@ public class BinarySearch {
     } finally { dom.btnUpdateConfirm.disabled = false; }
   }
 
+  const SETTINGS_SECTIONS = ['presetBox', 'explainPrefs', 'displayPrefs', 'usageBox', 'diagnosticBox', 'updateBox', 'shortcutsBox'];
+
+  function setActiveSettingsNav(sectionId) {
+    if (!dom.settingsNav) return;
+    $$('.settings-nav-item', dom.settingsNav).forEach((btn) => {
+      const active = btn.dataset.section === sectionId;
+      btn.classList.toggle('active', active);
+      if (active) btn.setAttribute('aria-current', 'true');
+      else btn.removeAttribute('aria-current');
+    });
+  }
+
+  function syncSettingsNavActive() {
+    const modal = dom.settingsModal && dom.settingsModal.querySelector('.modal');
+    if (!modal || dom.settingsModal.hidden) return;
+    if (modal.scrollHeight > modal.clientHeight + 20 && modal.scrollTop + modal.clientHeight >= modal.scrollHeight - 8) {
+      setActiveSettingsNav(SETTINGS_SECTIONS[SETTINGS_SECTIONS.length - 1]);
+      return;
+    }
+    const head = modal.querySelector('.modal-head');
+    const headHeight = head ? head.getBoundingClientRect().height : 0;
+    const threshold = modal.getBoundingClientRect().top + headHeight + 28;
+    let activeId = SETTINGS_SECTIONS[0];
+    for (const id of SETTINGS_SECTIONS) {
+      const el = document.getElementById(id);
+      if (!el) continue;
+      if (el.getBoundingClientRect().top <= threshold) activeId = id;
+    }
+    setActiveSettingsNav(activeId);
+  }
+
+  function scrollSettingsToSection(sectionId) {
+    const modal = dom.settingsModal && dom.settingsModal.querySelector('.modal');
+    const target = sectionId ? document.getElementById(sectionId) : null;
+    if (!modal || !target) return;
+    const head = modal.querySelector('.modal-head');
+    const headHeight = head ? head.getBoundingClientRect().height : 0;
+    const nextTop = Math.max(0, modal.scrollTop + (target.getBoundingClientRect().top - modal.getBoundingClientRect().top) - headHeight - 16);
+    const reduced = document.documentElement.getAttribute('data-motion') === 'reduced'
+      || (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    if (typeof modal.scrollTo === 'function') {
+      modal.scrollTo({ top: nextTop, behavior: reduced ? 'auto' : 'smooth' });
+    } else {
+      modal.scrollTop = nextTop;
+    }
+    setActiveSettingsNav(sectionId);
+  }
+
   async function openSettings() {
-    if (dom.settingsModal.hidden) settingsReturnFocus = document.activeElement;
+    const wasHidden = dom.settingsModal.hidden;
+    if (wasHidden) settingsReturnFocus = document.activeElement;
     renderPresetOptions();
     dom.presetName.value = '';
     dom.presetHint.textContent = '切换会立即启用所选预设；失败不会改动当前可用配置。';
@@ -2929,6 +3128,9 @@ public class BinarySearch {
       dom.aboutVersion.textContent = `码镜 CodeLens v${info.version} · Electron ${info.electron}`;
     } catch { /* ignore */ }
     dom.settingsModal.hidden = false;
+    const modal = dom.settingsModal.querySelector('.modal');
+    if (wasHidden && modal) modal.scrollTop = 0;
+    syncSettingsNavActive();
     dom.setBase.focus();
   }
 
@@ -3440,6 +3642,7 @@ public class BinarySearch {
       scheduleEditorUpdate();
       updateLangPill();
       renderFootMeta();
+      syncSourceActions();
       saveDoc();
       clearTimeout(detectTimer);
       detectTimer = setTimeout(() => { if (!state.analysis) renderOverview(); }, 600);
@@ -3499,6 +3702,26 @@ public class BinarySearch {
       notifyDocumentChanged();
       toast('已清空', 'info');
     });
+    if (dom.btnOpenFile) dom.btnOpenFile.addEventListener('click', () => openLocalCodeFile());
+    if (dom.btnCopySource) {
+      dom.btnCopySource.addEventListener('click', async () => {
+        const text = String(state.code || dom.codeInput.value || '');
+        if (!text.trim()) { toast('当前没有可复制的代码', 'warn', 2000); return; }
+        try {
+          await copyTextToClipboard(text);
+          toast('已复制当前代码', 'ok', 2000);
+        } catch (err) {
+          toast('复制失败：' + cleanErr(err), 'err', 3000);
+        }
+      });
+    }
+    if (dom.btnEmptySample) {
+      dom.btnEmptySample.addEventListener('click', () => {
+        loadSample();
+        runAnalyze();
+      });
+    }
+    if (dom.btnEmptyOpenFile) dom.btnEmptyOpenFile.addEventListener('click', () => openLocalCodeFile());
     dom.btnSample.addEventListener('click', () => loadSample());
 
     dom.srcTabs.addEventListener('click', (e) => {
@@ -3538,19 +3761,43 @@ public class BinarySearch {
       if (files.length) handleImageFiles(files);
     });
     document.addEventListener('dragover', (e) => { if (e.dataTransfer && e.dataTransfer.types.includes('Files')) e.preventDefault(); });
-    document.addEventListener('drop', (e) => {
-      if (e.target.closest('#dropZone')) return;
-      const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []).filter((f) => /^image\//.test(f.type));
-      if (files.length) {
-        e.preventDefault();
+    document.addEventListener('drop', async (e) => {
+      if (e.target && e.target.closest && e.target.closest('#dropZone')) return;
+      const allFiles = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+      if (!allFiles.length) return;
+      e.preventDefault();
+      const imageFiles = allFiles.filter((f) => /^image\//.test(f.type));
+      if (imageFiles.length) {
         switchSourceTab('image');
-        handleImageFiles(files);
+        handleImageFiles(imageFiles);
+        return;
+      }
+      const codeFile = allFiles[0];
+      const name = String((codeFile && codeFile.name) || '');
+      if (codeFile.size > LOCAL_CODE_MAX_BYTES) {
+        toast(`无法打开 ${name || '文件'}：单文件上限 300 KB`, 'warn', 3400);
+        return;
+      }
+      if (!LOCAL_CODE_EXT.test(name) && !(codeFile.type || '').startsWith('text/')) {
+        toast(`不支持拖入该文件类型（${name || '未知文件'}），请拖入代码文本或截图`, 'warn', 3200);
+        return;
+      }
+      try {
+        const text = await codeFile.text();
+        loadLocalCodeFile({ name, content: text });
+      } catch {
+        toast('读取拖入的文件失败', 'err', 3000);
       }
     });
     dom.btnPasteImage.addEventListener('click', pasteImageFromClipboard);
     document.addEventListener('paste', (e) => {
       const dt = e.clipboardData;
       if (!dt) return;
+      const isEditable = !!(e.target && e.target.closest && e.target.closest('input, textarea, [contenteditable="true"]'));
+      const types = Array.from((dt && dt.types) || []);
+      const hasText = types.some((t) => t === 'text/plain' || t === 'text/html' || t === 'text/rtf');
+      const hasFiles = types.includes('Files');
+
       let imageFile = null;
       for (const item of dt.items || []) {
         if (item.type && item.type.startsWith('image/')) {
@@ -3563,18 +3810,15 @@ public class BinarySearch {
           if (f.type && f.type.startsWith('image/')) { imageFile = f; break; }
         }
       }
-      if (imageFile) {
+      if (imageFile && (!isEditable || !hasText)) {
         e.preventDefault();
         switchSourceTab('image');
         handleImageFile(imageFile);
         return;
       }
 
-      const isTextField = e.target === dom.codeInput || e.target === dom.ocrText;
-      const types = Array.from((dt && dt.types) || []);
-      const hasText = types.some((t) => t === 'text/plain' || t === 'text/html' || t === 'text/rtf');
-      const hasFiles = types.includes('Files');
-      if (isTextField && hasText && !hasFiles) return;
+      if (isEditable && (hasText || !hasFiles)) return;
+      if (!isEditable && hasText && !hasFiles) return;
       e.preventDefault();
 
       // 某些应用（QQ/微信/文件管理器）只提供文件路径或 HTML，用系统剪贴板兜底
@@ -3721,13 +3965,23 @@ public class BinarySearch {
       state.explain.status = 'idle';
       state.explain.ai = false;
       renderExplain();
-      if (state.explain.cache.has(explainCacheKey(state.explain.target))) {
-        generateExplain(state.explain.target);
-      } else if (state.config.hasKey && state.analysis) {
-        generateExplain(state.explain.target, { force: true });
+      if (state.analysis) {
+        generateExplain(state.explain.target, { force: false });
       }
     });
+    if (dom.btnStopExplain) dom.btnStopExplain.addEventListener('click', stopExplainStream);
     dom.btnRegenExplain.addEventListener('click', () => generateExplain(state.explain.target, { force: true }));
+    if (dom.btnCopyExplain) {
+      dom.btnCopyExplain.addEventListener('click', async () => {
+        if (!state.explain.content) { toast('还没有可复制的讲解', 'warn', 2000); return; }
+        try {
+          await copyTextToClipboard(state.explain.content);
+          toast('已复制讲解 Markdown', 'ok', 2000);
+        } catch (err) {
+          toast('复制失败：' + cleanErr(err), 'err', 3000);
+        }
+      });
+    }
     dom.btnExplainAll.addEventListener('click', () => {
       state.explain.target = 'overall';
       setTab('explain');
@@ -3809,6 +4063,24 @@ public class BinarySearch {
       }
     });
     dom.settingsModal.addEventListener('click', (e) => { if (e.target === dom.settingsModal) closeSettings(); });
+    if (dom.settingsNav) {
+      dom.settingsNav.addEventListener('click', (e) => {
+        const btn = e.target.closest('.settings-nav-item');
+        if (!btn || !btn.dataset.section) return;
+        scrollSettingsToSection(btn.dataset.section);
+      });
+    }
+    const settingsDialog = dom.settingsModal && dom.settingsModal.querySelector('.modal');
+    if (settingsDialog) {
+      let scrollSpyRaf = 0;
+      settingsDialog.addEventListener('scroll', () => {
+        if (scrollSpyRaf) return;
+        scrollSpyRaf = requestAnimationFrame(() => {
+          scrollSpyRaf = 0;
+          syncSettingsNavActive();
+        });
+      }, { passive: true });
+    }
     dom.settingsModal.addEventListener('keydown', (e) => {
       if (e.key !== 'Tab' || dom.settingsModal.hidden) return;
       const focusable = $$('button, input, select, textarea, [tabindex]', dom.settingsModal)
@@ -3840,12 +4112,15 @@ public class BinarySearch {
       }
       const tag = (e.target && e.target.tagName) || '';
       const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable);
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && state.srcMode === 'edit' && !dom.editorView.hidden && (!typing || e.target === dom.codeInput)) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && (state.srcMode === 'edit' || state.srcMode === 'view') && (!typing || e.target === dom.codeInput)) {
         e.preventDefault();
+        if (state.srcMode === 'view') showEditor(false);
         openEditorFind();
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        if (e.defaultPrevented) return;
+        if (typing && e.target !== dom.codeInput) return;
         e.preventDefault();
         runAnalyze();
         return;
@@ -3904,6 +4179,7 @@ public class BinarySearch {
   // -------------------------------------------------------------------------
   async function init() {
     cacheDom();
+    applyWindowChromeMode();
     if (window.api && window.api.onUsage) window.api.onUsage(recordAiUsage);
     buildLangSelect();
     bindEvents();
@@ -4019,6 +4295,7 @@ public class BinarySearch {
       state.explain.contextProjectId = '';
       if (state.analysis) renderExplainMeta();
     }
+    renderFootMeta();
   });
 
   window.addEventListener('DOMContentLoaded', init);

@@ -739,27 +739,18 @@ function loadConfig() {
 
 function persistConfig() {
   try {
-    fs.mkdirSync(path.dirname(configPath()), { recursive: true });
-    fs.writeFileSync(
-      configPath(),
-      JSON.stringify(
-        {
-          apiBase: config.apiBase,
-          model: config.model,
-          apiKey: encryptKey(config.apiKey),
-          keySource: config.keySource,
-          keyCleared: !!config.keyCleared,
-          firstRunDone: true,
-          explainPrefs: normalizeExplainPrefs(config.explainPrefs),
-          pricing: normalizePricing(config.pricing),
-          activePresetId: config.activePresetId,
-          presets: (config.presets || []).map((p) => ({ id: p.id, name: p.name, apiBase: p.apiBase, model: p.model, apiKey: encryptKey(p.apiKey), keySource: p.keySource, keyCleared: !!p.keyCleared })),
-        },
-        null,
-        2
-      ),
-      'utf8'
-    );
+    writeJsonAtomic(configPath(), {
+      apiBase: config.apiBase,
+      model: config.model,
+      apiKey: encryptKey(config.apiKey),
+      keySource: config.keySource,
+      keyCleared: !!config.keyCleared,
+      firstRunDone: true,
+      explainPrefs: normalizeExplainPrefs(config.explainPrefs),
+      pricing: normalizePricing(config.pricing),
+      activePresetId: config.activePresetId,
+      presets: (config.presets || []).map((p) => ({ id: p.id, name: p.name, apiBase: p.apiBase, model: p.model, apiKey: encryptKey(p.apiKey), keySource: p.keySource, keyCleared: !!p.keyCleared })),
+    });
     return true;
   } catch (err) {
     console.error('Failed to save config', err);
@@ -873,15 +864,22 @@ function normalizeUsage(raw) {
   return { known: true, inputTokens, outputTokens, totalTokens: pick(raw.total_tokens, inputTokens + outputTokens) };
 }
 
-async function callChat({ messages, json = false, stream = false, temperature = 0.3, maxTokens = 4096, onDelta = null, onUsage = null, signal }) {
-  if (!config.apiKey) {
+async function callChat({ messages, json = false, stream = false, temperature = 0.3, maxTokens = 4096, onDelta = null, onUsage = null, signal = null, timeoutMs = 180000, overrideConfig = null }) {
+  const cfg = overrideConfig || config;
+  if (!cfg || !cfg.apiKey) {
     const err = new Error('NO_KEY');
     err.code = 'NO_KEY';
     throw err;
   }
-  const endpoint = chatEndpoint(config.apiBase);
+  const base = normalizeBase(cfg.apiBase);
+  if (!/^https?:\/\//i.test(base)) {
+    const err = new Error('接口地址必须以 http:// 或 https:// 开头。');
+    err.code = 'INVALID_URL';
+    throw err;
+  }
+  const endpoint = chatEndpoint(base);
   const body = {
-    model: config.model,
+    model: cfg.model,
     messages,
     temperature,
     max_tokens: maxTokens,
@@ -890,17 +888,23 @@ async function callChat({ messages, json = false, stream = false, temperature = 
   if (json) body.response_format = { type: 'json_object' };
   if (stream) body.stream_options = { include_usage: true };
 
-  const timeout = setTimeout(() => {
-    try {
-      controllersAbort(signal);
-    } catch {
-      /* noop */
-    }
-  }, 180000);
-
-  function controllersAbort(sig) {
-    if (sig && sig.abort) sig.abort();
+  const internalController = new AbortController();
+  let timedOut = false;
+  const onExternalAbort = () => internalController.abort();
+  if (signal) {
+    if (signal.aborted) internalController.abort();
+    else signal.addEventListener('abort', onExternalAbort, { once: true });
   }
+  const effectiveTimeout = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : 180000;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    internalController.abort();
+  }, effectiveTimeout);
+
+  const cleanupSignal = () => {
+    clearTimeout(timeout);
+    if (signal) signal.removeEventListener('abort', onExternalAbort);
+  };
 
   let res;
   try {
@@ -908,13 +912,18 @@ async function callChat({ messages, json = false, stream = false, temperature = 
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${config.apiKey}`,
+        Authorization: `Bearer ${cfg.apiKey}`,
       },
       body: JSON.stringify(body),
-      signal,
+      signal: internalController.signal,
     });
   } catch (err) {
-    clearTimeout(timeout);
+    cleanupSignal();
+    if (timedOut) {
+      const e = new Error(`模型服务响应超时（${Math.round(effectiveTimeout / 1000)} 秒），请稍后重试。`);
+      e.code = 'TIMEOUT';
+      throw e;
+    }
     if (err && (err.name === 'AbortError' || signal?.aborted)) {
       const e = new Error('已取消');
       e.code = 'ABORTED';
@@ -926,7 +935,7 @@ async function callChat({ messages, json = false, stream = false, temperature = 
   }
 
   if (!res.ok) {
-    clearTimeout(timeout);
+    cleanupSignal();
     const text = await res.text().catch(() => '');
     throw new Error(cleanApiError(res.status, text));
   }
@@ -945,36 +954,53 @@ async function callChat({ messages, json = false, stream = false, temperature = 
     let buffer = '';
     let full = '';
     let usageRaw = null;
+    const processChunk = (chunk) => {
+      for (const line of chunk.split('\n')) {
+        if (!line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === '[DONE]') continue;
+        try {
+          const j = JSON.parse(payload);
+          if (j.usage && typeof j.usage === 'object') usageRaw = j.usage;
+          const delta = j.choices?.[0]?.delta?.content || '';
+          if (delta) {
+            full += delta;
+            if (onDelta) onDelta(delta);
+          }
+        } catch {
+          /* ignore malformed keep-alive */
+        }
+      }
+    };
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      buffer += decoder.decode(value, { stream: true });
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
       let idx;
       while ((idx = buffer.indexOf('\n\n')) >= 0) {
         const chunk = buffer.slice(0, idx);
         buffer = buffer.slice(idx + 2);
-        for (const line of chunk.split('\n')) {
-          if (!line.startsWith('data:')) continue;
-          const payload = line.slice(5).trim();
-          if (!payload || payload === '[DONE]') continue;
-          try {
-            const j = JSON.parse(payload);
-            if (j.usage && typeof j.usage === 'object') usageRaw = j.usage;
-            const delta = j.choices?.[0]?.delta?.content || '';
-            if (delta) {
-              full += delta;
-              if (onDelta) onDelta(delta);
-            }
-          } catch {
-            /* ignore malformed keep-alive */
-          }
-        }
+        processChunk(chunk);
       }
     }
+    const tail = (buffer + decoder.decode()).replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+    if (tail) processChunk(tail);
     if (onUsage) onUsage(normalizeUsage(usageRaw));
     return full;
+  } catch (err) {
+    if (timedOut) {
+      const e = new Error(`模型服务响应超时（${Math.round(effectiveTimeout / 1000)} 秒），请稍后重试。`);
+      e.code = 'TIMEOUT';
+      throw e;
+    }
+    if (err && (err.name === 'AbortError' || signal?.aborted)) {
+      const e = new Error('已取消');
+      e.code = 'ABORTED';
+      throw e;
+    }
+    throw err;
   } finally {
-    clearTimeout(timeout);
+    cleanupSignal();
   }
 }
 
@@ -1185,7 +1211,10 @@ function execFileCapture(command, args, options) {
   });
 }
 
+let pythonRuntimeCache = null;
+
 function detectPythonRuntime() {
+  if (pythonRuntimeCache) return Promise.resolve(pythonRuntimeCache);
   if (pythonRuntimePromise) return pythonRuntimePromise;
   pythonRuntimePromise = (async () => {
     const candidates = [
@@ -1199,18 +1228,21 @@ function detectPythonRuntime() {
         const text = (stdout + ' ' + stderr).trim();
         const match = /Python\s+(\d+)\.(\d+)(?:\.(\d+))?/i.exec(text);
         if (match && Number(match[1]) === 3) {
-          return {
+          pythonRuntimeCache = {
             command: candidate.command,
             prefixArgs: candidate.prefixArgs,
             version: `${match[1]}.${match[2]}${match[3] ? '.' + match[3] : ''}`,
           };
+          return pythonRuntimeCache;
         }
       } catch {
         // 尝试下一个候选；缺少运行时不是异常页面，而是明确的不可用状态。
       }
     }
     return null;
-  })();
+  })().finally(() => {
+    pythonRuntimePromise = null;
+  });
   return pythonRuntimePromise;
 }
 
@@ -2249,7 +2281,13 @@ ipcMain.handle('editor:prefs:save', (_evt, payload) => {
 
 ipcMain.handle('config:save', (_evt, payload) => {
   const p = payload || {};
-  if (typeof p.apiBase === 'string' && p.apiBase.trim()) config.apiBase = normalizeBase(p.apiBase);
+  if (typeof p.apiBase === 'string' && p.apiBase.trim()) {
+    const normalized = normalizeBase(p.apiBase);
+    if (!/^https?:\/\//i.test(normalized)) {
+      return { ok: false, error: '接口地址必须以 http:// 或 https:// 开头。', config: publicConfig() };
+    }
+    config.apiBase = normalized;
+  }
   if (typeof p.model === 'string' && p.model.trim()) config.model = p.model.trim();
   if (typeof p.apiKey === 'string' && p.apiKey.trim()) {
     config.apiKey = p.apiKey.trim();
@@ -2325,25 +2363,34 @@ ipcMain.handle('config:preset:activate', (_evt, payload) => {
 });
 
 ipcMain.handle('ai:test', async (_evt, payload) => {
-  const candidate = { ...config };
-  if (payload && typeof payload.apiKey === 'string' && payload.apiKey.trim()) candidate.apiKey = payload.apiKey.trim();
-  if (payload && payload.apiBase) candidate.apiBase = payload.apiBase;
-  if (payload && payload.model) candidate.model = payload.model;
-
-  const saved = { ...config };
-  config = candidate;
+  const src = payload && typeof payload === 'object' ? payload : {};
+  const base = normalizeBase(src.apiBase || config.apiBase);
+  if (!/^https?:\/\//i.test(base)) {
+    return { ok: false, error: '接口地址必须以 http:// 或 https:// 开头。' };
+  }
+  const typedKey = typeof src.apiKey === 'string' ? src.apiKey.trim() : '';
+  const inheritedKey = !typedKey && base === normalizeBase(config.apiBase) ? (config.apiKey || '') : '';
+  const key = typedKey || inheritedKey;
+  if (!key) {
+    return { ok: false, error: '请先填写该服务的 API Key（已保存的密钥只会发送到它所属的接口地址）。' };
+  }
+  const candidate = {
+    apiBase: base,
+    model: cleanPresetText(src.model, 80, config.model || 'deepseek-chat'),
+    apiKey: key,
+  };
   try {
     const content = await callChat({
       messages: [{ role: 'user', content: '回复两个字：正常' }],
       maxTokens: 16,
       temperature: 0,
+      timeoutMs: 15000,
+      overrideConfig: candidate,
     });
     return { ok: true, reply: content.trim().slice(0, 40), config: publicConfig() };
   } catch (err) {
     logEvent('error', 'ai.test', err && err.message ? err.message : 'connection failed');
     return { ok: false, error: err.message };
-  } finally {
-    config = saved;
   }
 });
 
@@ -2392,12 +2439,21 @@ ipcMain.handle('ocr:warm', async () => {
   }
 });
 
-ipcMain.handle('ocr:recognize', async (_evt, dataUrl) => {  if (!dataUrl || typeof dataUrl !== 'string') throw new Error('没有收到图片数据');
+const OCR_EXT_MAP = { png: 'png', jpg: 'jpg', jpeg: 'jpg', webp: 'webp', bmp: 'bmp', gif: 'gif' };
+const OCR_MAX_IMAGE_BYTES = 25 * 1024 * 1024;
+const CODE_FILE_MAX_BYTES = 300 * 1024;
+
+ipcMain.handle('ocr:recognize', async (_evt, dataUrl) => {
+  if (!dataUrl || typeof dataUrl !== 'string') throw new Error('没有收到图片数据');
   const m = dataUrl.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/);
   if (!m) throw new Error('图片格式不受支持');
-  const ext = m[1] === 'jpeg' ? 'jpg' : m[1];
+  const ext = OCR_EXT_MAP[String(m[1] || '').toLowerCase()];
+  if (!ext) throw new Error('图片格式不受支持');
+  if (m[2].length > Math.ceil((OCR_MAX_IMAGE_BYTES * 4) / 3) + 16) throw new Error('图片超过 25 MB 上限');
+  const buf = Buffer.from(m[2], 'base64');
+  if (!buf.length || buf.length > OCR_MAX_IMAGE_BYTES) throw new Error('图片大小无效或超过 25 MB 上限');
   const file = path.join(os.tmpdir(), `codelens-shot-${crypto.randomBytes(6).toString('hex')}.${ext}`);
-  fs.writeFileSync(file, Buffer.from(m[2], 'base64'));
+  fs.writeFileSync(file, buf);
   try {
     try {
       const tess = await runTesseract(file);
@@ -2429,11 +2485,18 @@ function imageBufferToDataUrl(buffer) {
   return 'data:image/png;base64,' + buffer.toString('base64');
 }
 
+function isUncPath(filePath) {
+  return /^\\\\|^\/\//.test(String(filePath || ''));
+}
+
 function fileToDataUrl(file) {
   try {
+    if (!file || typeof file !== 'string' || isUncPath(file)) return '';
     const ext = path.extname(file).toLowerCase();
     const mime = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.bmp': 'image/bmp', '.gif': 'image/gif' }[ext];
     if (!mime) return '';
+    const stat = fs.statSync(file);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > OCR_MAX_IMAGE_BYTES) return '';
     const buf = fs.readFileSync(file);
     return `data:${mime};base64,` + buf.toString('base64');
   } catch {
@@ -2494,7 +2557,7 @@ function clipboardViaElectron() {
   try {
     const text = String(clipboard.readText() || '').trim();
     if (/^data:image\//i.test(text)) return { dataUrl: text, source: 'text-data' };
-    if (/\.(png|jpe?g|bmp|webp|gif)$/i.test(text) && fs.existsSync(text)) {
+    if (!isUncPath(text) && /\.(png|jpe?g|bmp|webp|gif)$/i.test(text) && fs.existsSync(text)) {
       const url = fileToDataUrl(text);
       if (url) return { dataUrl: url, source: 'text-file' };
     }
@@ -2555,7 +2618,9 @@ ipcMain.handle('clipboard:formats', () => {
   }
 });
 
-ipcMain.handle('file:save', async (_evt, { defaultName, content }) => {
+ipcMain.handle('file:save', async (_evt, payload) => {
+  const { defaultName, content } = payload && typeof payload === 'object' ? payload : {};
+  if (typeof content !== 'string') return { ok: false, error: '导出内容无效' };
   const win = BrowserWindow.getFocusedWindow() || mainWindow;
   const { canceled, filePath } = await dialog.showSaveDialog(win, {
     title: '导出讲解',
@@ -2566,8 +2631,53 @@ ipcMain.handle('file:save', async (_evt, { defaultName, content }) => {
     ],
   });
   if (canceled || !filePath) return { ok: false };
-  fs.writeFileSync(filePath, content, 'utf8');
-  return { ok: true, filePath };
+  try {
+    fs.writeFileSync(filePath, content, 'utf8');
+    return { ok: true, filePath };
+  } catch (err) {
+    logEvent('error', 'file.save', err && err.message ? err.message : 'write failed');
+    return { ok: false, error: '无法写入目标文件，请检查路径与权限' };
+  }
+});
+
+ipcMain.handle('dialog:open-code-file', async () => {
+  try {
+    const win = BrowserWindow.getFocusedWindow() || mainWindow;
+    const picked = await dialog.showOpenDialog(win, {
+      title: '打开代码文件（只读）',
+      properties: ['openFile'],
+      filters: [
+        {
+          name: '代码与文本文件',
+          extensions: [
+            'py', 'pyw', 'js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx',
+            'java', 'c', 'h', 'cpp', 'cc', 'cxx', 'hpp', 'hh', 'cs',
+            'go', 'rs', 'php', 'rb', 'swift', 'kt', 'sql', 'sh', 'bash', 'ps1',
+            'html', 'css', 'json', 'yaml', 'yml', 'toml', 'xml', 'md', 'txt',
+          ],
+        },
+        { name: '所有文件', extensions: ['*'] },
+      ],
+    });
+    if (picked.canceled || !picked.filePaths || !picked.filePaths.length) {
+      return { ok: false, canceled: true, name: '', content: '', error: '' };
+    }
+    const filePath = picked.filePaths[0];
+    const name = path.basename(filePath);
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) return { ok: false, canceled: false, name, content: '', error: '所选目标不是普通文件' };
+    if (stat.size > CODE_FILE_MAX_BYTES) {
+      return { ok: false, canceled: false, name, content: '', error: `文件超过 ${Math.round(CODE_FILE_MAX_BYTES / 1024)} KB 上限，未打开` };
+    }
+    const buf = fs.readFileSync(filePath);
+    const content = projectDecodeText(buf);
+    if (content === null) {
+      return { ok: false, canceled: false, name, content: '', error: '不支持打开二进制或非 UTF-8 编码文件' };
+    }
+    return { ok: true, canceled: false, name, content, error: '' };
+  } catch {
+    return { ok: false, canceled: false, name: '', content: '', error: '无法读取所选文件，请检查读取权限' };
+  }
 });
 
 ipcMain.handle('shell:open', (_evt, url) => {
@@ -2581,6 +2691,25 @@ ipcMain.handle('app:info', () => ({
   platform: process.platform,
   userData: app.getPath('userData'),
 }));
+
+ipcMain.handle('window:setTitleBarOverlay', (_evt, opts) => {
+  try {
+    if (process.platform !== 'win32' || !mainWindow || mainWindow.isDestroyed() || typeof mainWindow.setTitleBarOverlay !== 'function') {
+      return { ok: false };
+    }
+    const safe = {};
+    if (opts && typeof opts.color === 'string' && /^#[0-9a-fA-F]{6,8}$/.test(opts.color)) safe.color = opts.color;
+    if (opts && typeof opts.symbolColor === 'string' && /^#[0-9a-fA-F]{6,8}$/.test(opts.symbolColor)) safe.symbolColor = opts.symbolColor;
+    if (opts && Number.isFinite(Number(opts.height))) {
+      const h = Math.round(Number(opts.height));
+      if (h >= 24 && h <= 80) safe.height = h;
+    }
+    mainWindow.setTitleBarOverlay(safe);
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+});
 
 async function buildDiagnostics() {
   let python = null;
@@ -2774,14 +2903,49 @@ ipcMain.handle('updates:download', async () => {
     try { response = await fetchUpdateWithTimeout(updateState.assetUrl, UPDATE_TEST_ENABLED ? 5000 : 120000); }
     catch (err) { throw new Error(err && err.name === 'AbortError' ? '下载更新超时，请稍后重试；当前版本仍可使用。' : '下载失败，请检查网络后重试；当前版本仍可使用。'); }
     if (!response.ok) throw new Error(`下载失败（HTTP ${response.status}），当前版本仍可使用。`);
+    if (response.url && !trustedAssetUrl(response.url)) throw new Error('更新包重定向到了不受信任的地址，已拒绝下载。');
     const declared = Number(response.headers.get('content-length') || 0);
     if (declared > UPDATE_MAX_BYTES) throw new Error('更新包超过 300 MB 上限，已拒绝下载。');
-    const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.length > UPDATE_MAX_BYTES) throw new Error('更新包超过 300 MB 上限，已拒绝保存。');
-    if (!bytes.length) throw new Error('下载到的更新包为空，未安装任何内容。');
-    const actual = crypto.createHash('sha256').update(bytes).digest('hex');
-    if (actual !== updateState.assetSha256) { try { fs.rmSync(partial, { force: true }); } catch { /* no partial */ } throw new Error('更新包校验不一致，已丢弃下载内容，未安装任何内容。'); }
-    fs.writeFileSync(partial, bytes);
+    const hash = crypto.createHash('sha256');
+    let totalBytes = 0;
+    const fh = await fs.promises.open(partial, 'w');
+    try {
+      if (response.body && typeof response.body.getReader === 'function') {
+        const reader = response.body.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || !value.byteLength) continue;
+          totalBytes += value.byteLength;
+          if (totalBytes > UPDATE_MAX_BYTES) {
+            try { await reader.cancel(); } catch { /* ignore */ }
+            throw new Error('更新包超过 300 MB 上限，已拒绝保存。');
+          }
+          const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+          hash.update(buf);
+          await fh.write(buf);
+        }
+      } else {
+        const bytes = Buffer.from(await response.arrayBuffer());
+        totalBytes = bytes.length;
+        if (totalBytes > UPDATE_MAX_BYTES) throw new Error('更新包超过 300 MB 上限，已拒绝保存。');
+        if (totalBytes) {
+          hash.update(bytes);
+          await fh.write(bytes);
+        }
+      }
+    } finally {
+      try { await fh.close(); } catch { /* ignore */ }
+    }
+    if (!totalBytes) {
+      try { fs.rmSync(partial, { force: true }); } catch { /* no partial */ }
+      throw new Error('下载到的更新包为空，未安装任何内容。');
+    }
+    const actual = hash.digest('hex');
+    if (actual !== updateState.assetSha256) {
+      try { fs.rmSync(partial, { force: true }); } catch { /* no partial */ }
+      throw new Error('更新包校验不一致，已丢弃下载内容，未安装任何内容。');
+    }
     fs.renameSync(partial, target);
     updateState = { ...updateState, status: 'ready', filePath: target, error: '', confirmed: false, manualRestart: true };
     logEvent('info', 'updates.ready', `version ${updateState.version}, sha256 verified`);
@@ -2802,6 +2966,7 @@ ipcMain.handle('updates:install', async (_evt, payload) => {
     return { ok: true, simulated: true, restarting: false, manualRestart: true, state: { ...updateState } };
   }
   try {
+    await cleanupResources();
     // The user already pressed the explicit install button and confirmed a
     // second time. Hand the verified NSIS installer to Windows in silent
     // update mode. /S installs silently; --force-run is required for the
@@ -2891,13 +3056,13 @@ async function runCapture(win, dir) {
 }
 
 function createWindow() {
-  mainWindow = new BrowserWindow({
+  const winOptions = {
     width: 1460,
     height: 940,
     minWidth: 1080,
     minHeight: 700,
     show: false,
-    backgroundColor: '#080d1a',
+    backgroundColor: '#0c0d10',
     title: '码镜 CodeLens',
     icon: path.join(__dirname, 'assets', 'icon.png'),
     autoHideMenuBar: true,
@@ -2908,7 +3073,16 @@ function createWindow() {
       sandbox: true,
       spellcheck: false,
     },
-  });
+  };
+  if (process.platform === 'win32') {
+    winOptions.titleBarStyle = 'hidden';
+    winOptions.titleBarOverlay = {
+      color: '#0c0d10',
+      symbolColor: '#a1a1aa',
+      height: 46,
+    };
+  }
+  mainWindow = new BrowserWindow(winOptions);
 
   mainWindow.removeMenu();
   mainWindow.loadFile(path.join(__dirname, 'src', 'index.html'));
@@ -2921,6 +3095,12 @@ function createWindow() {
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);
     return { action: 'deny' };
+  });
+
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (!String(url || '').startsWith('file://')) {
+      event.preventDefault();
+    }
   });
 
   mainWindow.webContents.on('console-message', (_e, level, message, line, sourceId) => {
@@ -3039,6 +3219,40 @@ if (!gotLock) {
   });
 }
 
+async function cleanupResources() {
+  for (const controller of controllers.values()) {
+    try { controller.abort(); } catch { /* ignore */ }
+  }
+  controllers.clear();
+  for (const entry of activeRuns.values()) {
+    try {
+      entry.cancelled = true;
+      if (typeof entry.abort === 'function') entry.abort('cancel');
+      else if (entry.child) terminateRunProcess(entry.child);
+    } catch { /* ignore */ }
+  }
+  activeRuns.clear();
+  if (ocrServer && ocrServer.server) {
+    try { ocrServer.server.close(); } catch { /* ignore */ }
+    ocrServer = null;
+  }
+  if (tesseractWorkerPromise) {
+    const p = tesseractWorkerPromise;
+    tesseractWorkerPromise = null;
+    try {
+      const worker = await Promise.race([p, new Promise((r) => setTimeout(() => r(null), 1500))]);
+      if (worker && typeof worker.terminate === 'function') {
+        await Promise.race([worker.terminate(), new Promise((r) => setTimeout(r, 1500))]);
+      }
+    } catch { /* ignore */ }
+  }
+}
+
+app.on('before-quit', () => {
+  void cleanupResources();
+});
+
 app.on('window-all-closed', () => {
+  void cleanupResources();
   app.quit();
 });

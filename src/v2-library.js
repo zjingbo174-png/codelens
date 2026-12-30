@@ -8,6 +8,12 @@
 
   const LEVEL_LABEL = { newbie: '新手', beginner: '初学者', reader: '能看懂', expert: '大佬' };
   const LANG_LABEL = { auto: '自动识别', python: 'Python', javascript: 'JavaScript', cpp: 'C / C++', java: 'Java', go: 'Go', rust: 'Rust' };
+  function languageLabel(lang) {
+    if (!lang || lang === 'auto') return '自动识别';
+    const meta = window.CodeLensLang && typeof window.CodeLensLang.langMeta === 'function' ? window.CodeLensLang.langMeta(lang) : null;
+    if (meta && meta.name && meta.id === lang) return meta.name;
+    return LANG_LABEL[lang] || String(lang);
+  }
   let histories = [];
   let loadingId = '';
   let actingId = '';
@@ -20,7 +26,7 @@
   let filterLevel = '';
 
   const tab = document.createElement('button');
-  tab.className = 'tab';
+  tab.className = 'tab tab-group-start';
   tab.dataset.tab = 'library';
   tab.id = 'libraryTab';
   tab.textContent = '知识库';
@@ -30,19 +36,19 @@
   page.className = 'tab-page library-page';
   page.id = 'tab-library';
   page.innerHTML = `
-    <div class="run-hero library-hero">
-      <div class="eyebrow">LOCAL LIBRARY</div>
+    <div class="run-hero library-hero v2-view-header">
+      <div class="eyebrow v2-kicker">LOCAL LIBRARY</div>
       <div class="library-heading">
         <div>
           <h2>讲过的代码、存下的片段，留在这里</h2>
           <p>完整讲解会自动保存在本机，常用代码也可存成片段。关闭再打开仍能找回；不需要联网，也不会上传到云端。</p>
         </div>
-        <span class="run-lang-badge">本地保存 · 关闭后仍在</span>
+        <span class="run-language-pill run-lang-badge">本地保存 · 关闭后仍在</span>
       </div>
     </div>
     <div class="library-section-head">
       <div>
-        <span class="box-title">HISTORY</span>
+        <span class="box-title v2-kicker">HISTORY</span>
         <h3>讲解历史</h3>
       </div>
       <span id="historyCount" class="library-count">0 条</span>
@@ -163,7 +169,7 @@
     const levels = new Map();
     histories.forEach((record) => {
       const lang = record.lang || 'auto';
-      languages.set(lang, LANG_LABEL[lang] || lang);
+      languages.set(lang, languageLabel(lang));
       const target = record.target || 'overall';
       targets.set(target, targetLabel(record));
       const level = record.level || 'reader';
@@ -190,7 +196,7 @@
       if (filterTarget && record.target !== filterTarget) return false;
       if (filterLevel && record.level !== filterLevel) return false;
       if (!needle) return true;
-      const haystack = [record.title, record.code, record.explanation.content, targetLabel(record), LANG_LABEL[record.lang] || record.lang, LEVEL_LABEL[record.level] || record.level]
+      const haystack = [record.title, record.code, record.explanation.content, targetLabel(record), languageLabel(record.lang), LEVEL_LABEL[record.level] || record.level]
         .join('\n').toLowerCase();
       return haystack.includes(needle);
     });
@@ -210,7 +216,7 @@
     title.title = record.title || '未命名代码';
     const meta = el('div', 'history-meta');
     if (record.pinned) meta.appendChild(el('span', 'history-pin-badge', '置顶'));
-    meta.appendChild(el('span', 'history-pill', LANG_LABEL[record.lang] || record.lang || '自动识别'));
+    meta.appendChild(el('span', 'history-pill', languageLabel(record.lang)));
     meta.appendChild(el('span', 'history-pill history-level', LEVEL_LABEL[record.level] || record.level || '能看懂'));
     meta.appendChild(el('span', 'history-pill history-target', targetLabel(record)));
     meta.appendChild(el('span', 'history-source' + (record.explanation.ai ? ' is-ai' : ''), record.explanation.ai ? 'AI 生成 · 保存的完整讲解' : '本地解析 · 保存的完整讲解'));

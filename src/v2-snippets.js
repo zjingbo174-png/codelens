@@ -20,7 +20,7 @@
   section.innerHTML = `
     <div class="library-section-head snippet-head">
       <div>
-        <span class="section-kicker">SNIPPETS</span>
+        <span class="section-kicker v2-kicker">SNIPPETS</span>
         <h3 class="section-title">代码片段</h3>
         <p class="section-caption">把常用写法留在这台电脑：在左侧选中一段代码，给它起个名字和标签，就能整理、插入或替换到编辑器里。</p>
       </div>
@@ -55,7 +55,7 @@
       </div>
       <div class="snippet-toolbar-foot">
         <span id="snippetFilterStatus" class="snippet-filter-status">未启用筛选</span>
-        <button id="snippetClearFilters" type="button" class="library-btn snippet-small-btn" disabled>清除筛选</button>
+        <button id="snippetClearFilters" type="button" class="library-btn secondary snippet-small-btn" disabled>清除筛选</button>
       </div>
     </div>
     <div id="snippetWarnings" class="snippet-warning" role="status" hidden></div>
@@ -102,7 +102,9 @@
     java: 'Java', cpp: 'C++', c: 'C', go: 'Go', rust: 'Rust', sql: 'SQL', bash: 'Bash',
   };
   function languageLabel(lang) {
-    if (!lang) return '自动';
+    if (!lang || lang === 'auto') return '自动';
+    const meta = window.CodeLensLang && typeof window.CodeLensLang.langMeta === 'function' ? window.CodeLensLang.langMeta(lang) : null;
+    if (meta && meta.name && meta.id === lang) return meta.name;
     return LANG_LABELS[lang] || String(lang);
   }
 
@@ -250,7 +252,7 @@
     const buttons = document.createElement('div');
     buttons.className = 'snippet-edit-buttons';
     buttons.appendChild(button('保存整理', 'library-btn primary snippet-btn', { 'data-snippet-manage': 'save-edit', 'data-snippet-id': snippet.id }));
-    buttons.appendChild(button('取消', 'library-btn snippet-btn', { 'data-snippet-manage': 'cancel-edit', 'data-snippet-id': snippet.id }));
+    buttons.appendChild(button('取消', 'library-btn secondary snippet-btn', { 'data-snippet-manage': 'cancel-edit', 'data-snippet-id': snippet.id }));
     form.append(titleField, tagsField, buttons);
     container.appendChild(form);
   }
@@ -322,11 +324,11 @@
       const manageButtons = document.createElement('div');
       manageButtons.className = 'snippet-manage-buttons';
       const disabled = busyId !== null;
-      const editButton = button(editingId === snippet.id ? '正在编辑' : '编辑标签', 'library-btn snippet-small-btn', {
+      const editButton = button(editingId === snippet.id ? '正在编辑' : '编辑标签', 'library-btn secondary snippet-small-btn', {
         'data-snippet-manage': 'edit', 'data-snippet-id': snippet.id, 'aria-expanded': editingId === snippet.id ? 'true' : 'false',
       });
       editButton.disabled = disabled;
-      const pinButton = button(snippet.pinned ? '取消置顶' : '置顶', 'library-btn snippet-small-btn', {
+      const pinButton = button(snippet.pinned ? '取消置顶' : '置顶', 'library-btn secondary snippet-small-btn', {
         'data-snippet-manage': 'pin', 'data-snippet-id': snippet.id,
       });
       pinButton.disabled = disabled;

@@ -15,9 +15,9 @@
   page.className = 'tab-page security-page';
   page.id = 'tab-security';
   page.innerHTML = `
-    <div class="run-hero security-hero">
+    <div class="run-hero security-hero v2-view-header">
       <div class="run-hero-copy">
-        <div class="box-title">LOCAL SECURITY</div>
+        <div class="box-title v2-kicker">LOCAL SECURITY</div>
         <h2>先扫清明显风险</h2>
         <p>用本地静态规则检查当前代码里的危险调用、不安全写法与疑似硬编码凭据。扫描只提供线索，不会执行代码；AI 复核由你主动决定是否开启。</p>
       </div>
@@ -32,21 +32,21 @@
         <span id="securityCodeMeta">等待扫描</span>
       </div>
       <div class="security-scan-actions">
-        <button class="btn primary" id="btnSecurityScan" type="button">开始扫描</button>
-        <button class="btn ghost" id="btnSecurityClear" type="button">清空结果</button>
+        <button class="btn primary sm" id="btnSecurityScan" type="button">开始扫描</button>
+        <button class="btn ghost sm" id="btnSecurityClear" type="button">清空结果</button>
       </div>
       <div class="security-privacy">扫描只在本地按规则分析，不上传代码、不改动编辑器。主动请求 AI 复核时只发送规则线索的元数据，不发送源码、注释、字符串或凭据。</div>
     </div>
     <div class="security-status" id="securityStatus" role="status" aria-live="polite" data-state="idle">点击「开始扫描」，查看当前代码的本地风险线索。</div>
     <div class="security-ai-card" id="securityAiCard" hidden>
       <div class="security-ai-head">
-        <div><span class="box-title">OPTIONAL AI REVIEW</span><strong>可选 AI 安全复核</strong></div>
+        <div><span class="box-title v2-kicker">OPTIONAL AI REVIEW</span><strong>可选 AI 安全复核</strong></div>
         <span class="security-ai-tag">模型生成 · 非确定结论</span>
       </div>
       <p class="security-ai-copy">只有你主动点击才会联网。请求只带本地线索的规则名、级别、行号与固定说明，不带源码、注释、字符串或凭据。AI 只能补充已有线索的复核意见，不能新增、删除或改变本地结果。</p>
       <div class="security-ai-actions">
-        <button class="btn primary" id="btnSecurityAi" type="button">复核本地线索</button>
-        <button class="btn ghost" id="btnSecurityAiStop" type="button" hidden>停止复核</button>
+        <button class="btn accent sm" id="btnSecurityAi" type="button">复核本地线索</button>
+        <button class="btn ghost sm" id="btnSecurityAiStop" type="button" hidden>停止复核</button>
         <span class="security-ai-state" id="securityAiState" role="status" aria-live="polite" data-state="idle"></span>
       </div>
       <div class="security-ai-result" id="securityAiResult" hidden>

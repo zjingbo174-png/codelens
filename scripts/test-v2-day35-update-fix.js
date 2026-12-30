@@ -40,5 +40,5 @@ assert.ok(main.includes("require('./src/lib/semver')"), 'updater must load the s
 assert.ok(!main.includes("spawn(updateState.filePath, ['/S'],"), 'silent install without force-run must not return');
 assert.ok(main.includes("compareSemver(version, current) <= 0"), 'updater must use SemVer ordering to decide if a release is newer');
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-assert.equal(pkg.version, '2.0.2', 'this fix candidate is the unreleased v2.0.2 build');
-console.log('[pass] Day 35 update audit: SemVer prerelease/stable ordering fixed and invalid tags rejected; production NSIS args now include --force-run so the already-promised automatic relaunch can occur; v2.0.2 candidate metadata consistent');
+assert.ok(compareSemver(pkg.version, '2.0.2') >= 0, 'package version should be >= 2.0.2: ' + pkg.version);
+console.log(`[pass] Day 35 update audit: SemVer prerelease/stable ordering fixed and invalid tags rejected; production NSIS args now include --force-run so the already-promised automatic relaunch can occur; v${pkg.version} metadata consistent`);

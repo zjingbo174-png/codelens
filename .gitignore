@@ -17,3 +17,13 @@ docs/screenshots/*.tmp
 docs/screenshots/*.log
 .DS_Store
 Thumbs.db
+.dsh-study/
+.tmp-*
+tmp-*
+GEMINI.md
+docs/block-*.txt
+docs/v2-requirements*.md
+scripts/js-runner.js
+scripts/js-trace-runner.js
+scripts/py-runner.py
+src/lib/analyze.worker.js

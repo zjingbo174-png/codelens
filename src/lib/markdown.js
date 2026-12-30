@@ -52,7 +52,16 @@
         e.stopPropagation();
         const text = code ? code.textContent : pre.textContent;
         try {
-          await navigator.clipboard.writeText(text || '');
+          let copied = false;
+          if (window.api && typeof window.api.copyText === 'function') {
+            const result = await window.api.copyText(text || '');
+            copied = !!(result && result.ok);
+          }
+          if (!copied && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(text || '');
+            copied = true;
+          }
+          if (!copied) throw new Error('clipboard unavailable');
           btn.textContent = '已复制';
           setTimeout(() => { btn.textContent = '复制'; }, 1400);
         } catch {

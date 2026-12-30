@@ -36,6 +36,9 @@ async function closeState(state) { if (!state) return; try { if (state.cdp) awai
 (async () => {
   let app; let server;
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'codelens-d30-')); const userData = path.join(temp, 'profile'); fs.mkdirSync(userData, { recursive: true });
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const verMatch = String(pkg.version || '2.0.0').match(/^(\d+)\.(\d+)\.(\d+)/);
+  const nextVersion = verMatch ? `${verMatch[1]}.${Number(verMatch[2]) + 1}.0` : '9.0.0';
   const good = Buffer.from('MZ-CODELENS-D30-CONTROLLED-TEST-INSTALLER-PAYLOAD-' + 'A'.repeat(2048));
   const goodHash = sha256(good); let mode = 'uptodate'; const requests = [];
   server = http.createServer((req, res) => {
@@ -44,12 +47,12 @@ async function closeState(state) { if (!state) return; try { if (state.cdp) awai
       const json = (v) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(v)); };
       if (mode === 'error500') { res.writeHead(500); res.end('no'); return; }
       if (mode === 'invalid') { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{oops'); return; }
-      if (mode === 'slow') { setTimeout(() => json({ tag_name: 'v2.0.3', body: 'slow' }), 1200); return; }
-      if (mode === 'uptodate') { json({ tag_name: 'v1.1.0', body: 'same', assets: [] }); return; }
+      if (mode === 'slow') { setTimeout(() => json({ tag_name: `v${nextVersion}`, body: 'slow' }), 1200); return; }
+      if (mode === 'uptodate') { json({ tag_name: `v${pkg.version}`, body: 'same', assets: [] }); return; }
       const assetUrl = `http://127.0.0.1:${server.address().port}/asset.exe`;
       json({
-        tag_name: 'v2.0.3', body: mode === 'untrusted' ? 'D30 notes: <img src=x onerror="window.__updatePwned=1"> fixed things' : '修复了若干边界问题，并改进了稳定性。', assets: [{
-          name: 'codelens-2.0.3.exe', size: good.length,
+        tag_name: `v${nextVersion}`, body: mode === 'untrusted' ? 'D30 notes: <img src=x onerror="window.__updatePwned=1"> fixed things' : '修复了若干边界问题，并改进了稳定性。', assets: [{
+          name: `codelens-${nextVersion}.exe`, size: good.length,
           browser_download_url: mode === 'untrusted' ? 'https://untrusted.example.invalid/asset.exe' : assetUrl,
           digest: 'sha256:' + goodHash,
         }],

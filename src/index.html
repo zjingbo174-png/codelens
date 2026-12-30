@@ -14,7 +14,6 @@
       <img class="brand-icon" src="../assets/icon.png" alt="" />
       <div class="brand-text">
         <div class="brand-name">码镜 <span>CodeLens</span></div>
-        <div class="brand-sub">AI 时代的代码讲解台</div>
       </div>
     </div>
 
@@ -57,6 +56,8 @@
           </button>
         </div>
         <div class="head-actions">
+          <button class="ghost" id="btnOpenFile" type="button" title="打开本地代码文件（只读）">打开文件</button>
+          <button class="ghost" id="btnCopySource" type="button" title="复制当前代码" hidden>复制源码</button>
           <button class="ghost" id="btnSample">示例</button>
           <button class="ghost" id="btnEdit" hidden>编辑源码</button>
           <button class="ghost" id="btnClear">清空</button>
@@ -67,30 +68,32 @@
 
       <div class="source-body" id="sourceBody">
         <div class="editor-view" id="editorView">
-          <div class="editor-tools" id="editorTools">
-            <div class="find-box">
-              <input id="findInput" type="text" spellcheck="false" autocomplete="off" aria-label="在当前代码中查找" placeholder="查找代码…" />
-              <span id="findCount" aria-live="polite">0 处</span>
-              <button class="tool-btn" id="btnFindPrev" title="上一个匹配（Shift+Enter）" aria-label="上一个匹配">↑</button>
-              <button class="tool-btn" id="btnFindNext" title="下一个匹配（Enter）" aria-label="下一个匹配">↓</button>
-              <button class="tool-btn text" id="btnFindClose" title="关闭查找（Esc）">关闭</button>
-            </div>
-            <div class="edit-prefs">
-              <button class="tool-btn text" id="btnWrap" aria-pressed="false" title="只切换显示方式，不改源码">自动换行</button>
-              <div class="font-stepper" role="group" aria-label="编辑器字体大小">
-                <button class="tool-btn" id="btnFontDown" aria-label="减小字体" title="减小字体">A−</button>
-                <span id="fontValue" title="当前编辑器字号">13.5 px</span>
-                <button class="tool-btn" id="btnFontUp" aria-label="增大字体" title="增大字体">A+</button>
+          <div class="editor-toolbar-dock" id="editorToolbarDock">
+            <div class="editor-tools" id="editorTools">
+              <div class="find-box">
+                <input id="findInput" type="text" spellcheck="false" autocomplete="off" aria-label="在当前代码中查找" placeholder="查找代码…" />
+                <span id="findCount" aria-live="polite">0 处</span>
+                <button class="tool-btn" id="btnFindPrev" title="上一个匹配（Shift+Enter）" aria-label="上一个匹配">↑</button>
+                <button class="tool-btn" id="btnFindNext" title="下一个匹配（Enter）" aria-label="下一个匹配">↓</button>
+                <button class="tool-btn text" id="btnFindClose" title="关闭查找（Esc）">关闭</button>
+              </div>
+              <div class="edit-prefs">
+                <button class="tool-btn text" id="btnWrap" aria-pressed="false" title="只切换显示方式，不改源码">自动换行</button>
+                <div class="font-stepper" role="group" aria-label="编辑器字体大小">
+                  <button class="tool-btn" id="btnFontDown" aria-label="减小字体" title="减小字体">A−</button>
+                  <span id="fontValue" title="当前编辑器字号">13.5 px</span>
+                  <button class="tool-btn" id="btnFontUp" aria-label="增大字体" title="增大字体">A+</button>
+                </div>
               </div>
             </div>
-          </div>
-          <div class="editor-ops" id="editorOps" aria-label="选区编辑">
-            <span class="ops-title">选区编辑</span>
-            <span id="selectionInfo" aria-live="polite">未选择代码</span>
-            <div class="ops-actions">
-              <button type="button" class="tool-btn text" id="btnCopySelection" title="复制选中的代码，不含行号（Ctrl+C）" disabled>复制选区</button>
-              <button type="button" class="tool-btn text" id="btnIndentSelection" title="为选中的行增加 4 个空格（Tab / Ctrl+]）">缩进</button>
-              <button type="button" class="tool-btn text" id="btnOutdentSelection" title="为选中的行移除缩进（Shift+Tab / Ctrl+[）">反缩进</button>
+            <div class="editor-ops" id="editorOps" aria-label="选区编辑">
+              <span class="ops-title">选区编辑</span>
+              <span id="selectionInfo" aria-live="polite">未选择代码</span>
+              <div class="ops-actions">
+                <button type="button" class="tool-btn text" id="btnCopySelection" title="复制选中的代码，不含行号（Ctrl+C）" disabled>复制选区</button>
+                <button type="button" class="tool-btn text" id="btnIndentSelection" title="为选中的行增加 4 个空格（Tab / Ctrl+]）">缩进</button>
+                <button type="button" class="tool-btn text" id="btnOutdentSelection" title="为选中的行移除缩进（Shift+Tab / Ctrl+[）">反缩进</button>
+              </div>
             </div>
           </div>
           <div class="editor-wrap-measure" id="editorWrapMeasure" aria-hidden="true"></div>
@@ -204,7 +207,7 @@
           <button class="tab active" data-tab="overview">概览</button>
           <button class="tab" data-tab="explain">讲解</button>
           <button class="tab" data-tab="debug">调试<span class="tab-dot" id="debugDot"></span></button>
-          <button class="tab" data-tab="run">运行</button>
+          <button class="tab tab-group-start" data-tab="run">运行</button>
           <button class="tab" data-tab="tests">测试</button>
         </nav>
         <button class="ai-chip" id="aiChip" title="AI 连接状态">
@@ -223,6 +226,10 @@
             <p>把 AI 生成的代码放进来，码镜会拆解函数结构、讲清每个参数和变量，并用调试动画带你逐行走一遍。</p>
             <div class="empty-feats">
               <span>截图 / 粘贴识别</span><span>分级讲解</span><span>逐行调试高亮</span><span>函数级参数剖析</span>
+            </div>
+            <div class="empty-actions">
+              <button class="btn primary sm" id="btnEmptySample" type="button">载入示例并解析</button>
+              <button class="btn sm" id="btnEmptyOpenFile" type="button">打开本地文件</button>
             </div>
           </div>
           <div class="overview" id="overviewContent" hidden>
@@ -252,7 +259,9 @@
           <div class="explain-toolbar">
             <select id="explainTarget" class="select" title="选择要讲解的范围"></select>
             <div class="toolbar-spacer"></div>
+            <button class="btn ghost sm stop-btn" id="btnStopExplain" type="button" hidden>停止生成</button>
             <button class="btn ghost sm" id="btnRegenExplain">重新讲解</button>
+            <button class="btn ghost sm" id="btnCopyExplain" type="button" title="复制当前讲解 Markdown">复制</button>
             <button class="btn ghost sm" id="btnExport">导出</button>
             <button class="btn accent sm" id="btnDebug">调试模式</button>
           </div>
@@ -361,7 +370,7 @@
         <section class="tab-page" id="tab-run">
           <div class="run-hero">
             <div class="run-hero-copy">
-              <div class="box-title">LOCAL EXECUTION</div>
+              <div class="box-title hero-kicker">LOCAL EXECUTION</div>
               <h2>让代码真正跑一遍</h2>
               <p>在本机启动真实的 Python 或 Node.js 运行时，验证代码究竟输出了什么。运行不会修改左侧编辑器里的代码。</p>
             </div>
@@ -423,7 +432,7 @@
         <section class="tab-page" id="tab-tests">
           <div class="run-hero test-hero">
             <div class="run-hero-copy">
-              <div class="box-title">LOCAL TESTS</div>
+              <div class="box-title hero-kicker">LOCAL TESTS</div>
               <h2>先预览用例，再让它们跑</h2>
               <p>用例只在你点击「运行测试」后，由本机 Python 对当前代码逐条真实执行。不调用 AI，不自动执行，也不会改动编辑器、讲解或运行结果。</p>
             </div>
@@ -484,9 +493,19 @@
         <h2 id="settingsTitle">设置</h2>
         <p>接入任意 OpenAI 兼容接口（DeepSeek / OpenAI / 本地模型）。密钥只保存在本机。</p>
       </div>
-      <button class="icon-btn" id="btnSettingsClose">✕</button>
+      <button class="icon-btn" id="btnSettingsClose" type="button" aria-label="关闭设置">✕</button>
     </div>
-    <div class="modal-body">
+    <div class="settings-shell">
+      <nav class="settings-nav" id="settingsNav" aria-label="设置分区">
+        <button type="button" class="settings-nav-item active" data-section="presetBox" aria-current="true">模型与接口</button>
+        <button type="button" class="settings-nav-item" data-section="explainPrefs">讲解偏好</button>
+        <button type="button" class="settings-nav-item" data-section="displayPrefs">显示与无障碍</button>
+        <button type="button" class="settings-nav-item" data-section="usageBox">用量与费用</button>
+        <button type="button" class="settings-nav-item" data-section="diagnosticBox">运行诊断</button>
+        <button type="button" class="settings-nav-item" data-section="updateBox">检查更新</button>
+        <button type="button" class="settings-nav-item" data-section="shortcutsBox">快捷键</button>
+      </nav>
+      <div class="modal-body">
       <div class="preset-box" id="presetBox">
         <div class="preset-head"><strong>服务预设</strong><span id="presetState">可保存多套接口地址、模型与密钥，切换只影响后续请求。</span></div>
         <div class="preset-row">
@@ -605,6 +624,22 @@
         </div>
         <div class="field-hint diag-status" id="updateStatus" role="status" aria-live="polite"></div>
       </div>
+      <div class="usage-box shortcuts-box" id="shortcutsBox">
+        <div class="explain-prefs-head">
+          <strong>快捷键</strong>
+          <span>常用编辑、导航与调试快捷键一览。</span>
+        </div>
+        <div class="shortcuts-grid">
+          <div class="shortcut-row"><span>解析并讲解代码</span><span class="shortcut-keys"><kbd>Ctrl</kbd><kbd>Enter</kbd></span></div>
+          <div class="shortcut-row"><span>在代码中查找</span><span class="shortcut-keys"><kbd>Ctrl</kbd><kbd>F</kbd></span></div>
+          <div class="shortcut-row"><span>切换讲解上 / 下一步</span><span class="shortcut-keys"><kbd>Alt</kbd><kbd>↑</kbd> / <kbd>↓</kbd></span></div>
+          <div class="shortcut-row"><span>调试播放与步进</span><span class="shortcut-keys"><kbd>Space</kbd> / <kbd>←</kbd> <kbd>→</kbd></span></div>
+          <div class="shortcut-row"><span>缩进 / 反缩进选中行</span><span class="shortcut-keys"><kbd>Tab</kbd> / <kbd>Shift</kbd><kbd>Tab</kbd></span></div>
+          <div class="shortcut-row"><span>本地对比快速比较</span><span class="shortcut-keys"><kbd>Ctrl</kbd><kbd>Enter</kbd></span></div>
+          <div class="shortcut-row"><span>切换右侧标签页</span><span class="shortcut-keys"><kbd>←</kbd> <kbd>→</kbd> / <kbd>Home</kbd> <kbd>End</kbd></span></div>
+          <div class="shortcut-row"><span>关闭查找或设置窗口</span><span class="shortcut-keys"><kbd>Esc</kbd></span></div>
+        </div>
+      </div>
       <div class="settings-note">
         <strong>本地模式</strong>：不填 Key 也能用「本地结构分析」，会列出函数、参数、变量和内置函数解释，但不会生成 AI 讲解与智能调试脚本。
       </div>
@@ -612,10 +647,11 @@
         <span id="aboutVersion"></span>
         <a href="#" id="linkGithub">GitHub 项目主页</a>
       </div>
+      </div>
     </div>
     <div class="modal-actions">
-      <button class="btn ghost" id="btnSettingsCancel">取消</button>
-      <button class="btn primary" id="btnSettingsSave">保存设置</button>
+      <button class="btn ghost" id="btnSettingsCancel" type="button">取消</button>
+      <button class="btn primary" id="btnSettingsSave" type="button">保存设置</button>
     </div>
   </div>
 </div>
